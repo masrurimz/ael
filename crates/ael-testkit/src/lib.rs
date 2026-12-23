@@ -3,6 +3,7 @@
 //! Avoids developer `~/.gitconfig` interference (`commit.gpgsign`, `status.showUntrackedFiles`,
 //! `core.autocrlf`) and eliminates duplicated `run_git` / `init_git_repo` preambles across crates.
 
+pub mod contract;
 mod git;
 pub use git::git_cmd;
 use serde_json::Value;

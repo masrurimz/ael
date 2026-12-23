@@ -169,9 +169,14 @@ impl<'a> ScopedRules<'a> {
         }
         decisions
             .into_iter()
-            .map(|(decision, via)| DecisionRefDto {
-                entity: decision.to_string(),
-                via: via.to_string(),
+            .map(|(decision, via)| {
+                let entity = graph.entities.get(decision);
+                DecisionRefDto {
+                    entity: decision.to_string(),
+                    via: via.to_string(),
+                    title: entity.map(|e| e.title.clone()),
+                    statement: entity.map(|e| e.statement.clone()),
+                }
             })
             .collect()
     }

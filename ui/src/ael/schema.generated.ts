@@ -470,6 +470,7 @@ export const BoundVerifierDto = z.strictObject({
     .max(18446744073709552000)
     .refine(Number.isInteger, 'Expected an integer')
     .nullable(),
+  pin_state: z.union([PinState, z.null()]).optional(),
   purpose: z.string().nullable().optional(),
   target: z.string(),
 });
@@ -1229,7 +1230,12 @@ export const CrossBoundaryCoChangeRow = z.strictObject({
 });
 export type CrossBoundaryCoChangeRow = z.infer<typeof CrossBoundaryCoChangeRow>;
 
-export const DecisionRefDto = z.strictObject({ entity: z.string(), via: z.string() });
+export const DecisionRefDto = z.strictObject({
+  entity: z.string(),
+  statement: z.string().nullable().optional(),
+  title: z.string().nullable().optional(),
+  via: z.string(),
+});
 export type DecisionRefDto = z.infer<typeof DecisionRefDto>;
 
 export const DeclaredEdgeRow = z.strictObject({
@@ -1584,6 +1590,48 @@ export const SymbolOwnerDto = z.strictObject({
 });
 export type SymbolOwnerDto = z.infer<typeof SymbolOwnerDto>;
 
+export const ObservedImportersSummaryDto = z.strictObject({
+  availability: z.string().nullable().optional(),
+  note: z.string(),
+  production_count: z
+    .number()
+    .min(0)
+    .max(18446744073709552000)
+    .refine(Number.isInteger, 'Expected an integer'),
+  samples: z.array(z.string()).optional(),
+  test_count: z
+    .number()
+    .min(0)
+    .max(18446744073709552000)
+    .refine(Number.isInteger, 'Expected an integer'),
+});
+export type ObservedImportersSummaryDto = z.infer<typeof ObservedImportersSummaryDto>;
+
+export const SymbolContractFocusDto = z.strictObject({
+  direct_entities: z.array(z.string()).optional(),
+  direct_verifiers: z.array(BoundVerifierDto).optional(),
+  file: z.string(),
+  is_test_entry: z.boolean(),
+  kind: z.string(),
+  lines: z
+    .array(
+      z.number().min(0).max(18446744073709552000).refine(Number.isInteger, 'Expected an integer'),
+    )
+    .min(2)
+    .max(2),
+  observed_importers: ObservedImportersSummaryDto,
+  owners: z.array(z.string()).optional(),
+  symbol: z.string(),
+});
+export type SymbolContractFocusDto = z.infer<typeof SymbolContractFocusDto>;
+
+export const TestFileProtectionDto = z.strictObject({
+  pinned_symbols: z.array(z.string()).optional(),
+  protection: z.string(),
+  whole_file_claims: z.array(z.string()).optional(),
+});
+export type TestFileProtectionDto = z.infer<typeof TestFileProtectionDto>;
+
 export const UnverifiedGap = z.strictObject({
   entity: z.string(),
   partial: z.boolean(),
@@ -1591,11 +1639,12 @@ export const UnverifiedGap = z.strictObject({
 });
 export type UnverifiedGap = z.infer<typeof UnverifiedGap>;
 
-export const EditContract = z.strictObject({
+export const EditContract2 = z.strictObject({
   also_in_scope: AlsoInScopeDto.optional(),
   anchors: z.array(AnchoredSymbolDto).optional(),
   assumptions: z.array(HistoryAssumption).optional(),
   boundaries_enforced: z.boolean(),
+  canonical: z.string(),
   code_bindings: z.array(CodeBindingDto).optional(),
   component_verifiers: z.array(BoundVerifierDto).optional(),
   constraints: z.array(ScopedRuleDto).optional(),
@@ -1610,19 +1659,27 @@ export const EditContract = z.strictObject({
   operations: safeRecord(OperationContractDto).optional(),
   owners: z.array(OwnerRef),
   ownership: OwnershipOutcome,
+  requirements: z.array(ScopedRuleDto).optional(),
+  resolution_note: z.string().nullable().optional(),
   symbol_owners: z.array(SymbolOwnerDto).optional(),
+  target_symbol: z.union([SymbolContractFocusDto, z.null()]).optional(),
+  test_protection: z.union([TestFileProtectionDto, z.null()]).optional(),
   tests: z.array(z.string()).optional(),
   under_test: z.array(z.string()).optional(),
   unverified_gaps: z.array(UnverifiedGap).optional(),
   uses: z.array(z.string()).optional(),
   verifiers: z.array(BoundVerifierDto).optional(),
 });
+export type EditContract2 = z.infer<typeof EditContract2>;
+
+export const EditContract = EditContract2;
 export type EditContract = z.infer<typeof EditContract>;
 
 export const ItemErrorCode = z.enum([
   'outside_repo',
   'invalid_path',
   'unknown_target',
+  'ambiguous_target',
   'workspace_error',
 ]);
 export type ItemErrorCode = z.infer<typeof ItemErrorCode>;

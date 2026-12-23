@@ -129,11 +129,14 @@ struct ContractArgs {
     /// Expand the Markdown contract with titles, rationale and navigation.
     #[arg(long)]
     full: bool,
-    /// Repository files or directories, existing or not yet created. `-` reads a list from stdin,
-    /// such as the output of `ael check --ndjson`. A JSON object names its file in `file`,
-    /// `path` or `loc.file`.
-    #[arg(required = true, value_name = "FILE")]
+    /// Repository paths, `FILE#SYMBOL`, qualified or bare symbols. Paths may be prospective.
+    /// `-` reads a list from stdin, such as the output of `ael check --ndjson`. A JSON object names
+    /// its file in `file`, `path` or `loc.file`.
+    #[arg(required_unless_present = "symbols", value_name = "FILE")]
     files: Vec<String>,
+    /// Focus one symbol by qualified or bare name (repeatable; searches production and test spans).
+    #[arg(long = "symbol", value_name = "NAME")]
+    symbols: Vec<String>,
     #[command(flatten)]
     stdin: StdinArgs,
     #[command(flatten)]
@@ -682,9 +685,10 @@ fn discover_workspace_root(cli: &mut Cli) -> Result<PathBuf> {
                 ),
                 Commands::Contract(args) => {
                     for file in &mut args.files {
-                        if file != "-" {
-                            rebase(file)?;
+                        if file == "-" {
+                            continue;
                         }
+                        rebase_target(file)?;
                     }
                 }
                 Commands::Scan { path, refs, .. } => {
@@ -1216,25 +1220,34 @@ fn contract(
     let ContractArgs {
         full,
         files,
+        symbols,
         stdin,
         output,
     } = args;
-    let mut paths = expand_stdin(files, stdin.stdin_format, true)?;
+    let files = expand_stdin(files, stdin.stdin_format, true)?;
     let canonical_root = root.canonicalize().ok();
-    let mut seen = HashSet::new();
     // Keep the first spelling for item errors. The engine resolves filesystem aliases and validates
-    // confinement, while this key collapses lexical aliases before serializing the request.
-    paths.retain(|path| {
-        seen.insert(
-            ael_engine::lexical_path_key(canonical_root.as_deref(), path)
-                .ok_or_else(|| path.clone()),
-        )
+    // confinement, while this key collapses lexical aliases and `(path, symbol)` duplicates before
+    // serializing the request.
+    let paths = dedup_targets(files, |raw| {
+        contract_target_key(canonical_root.as_deref(), raw)
     });
-    let request = CliContractsRequest { paths };
+    let symbols = dedup_targets(symbols, |raw| raw.trim().to_owned());
+    let request = CliContractsRequest { paths, symbols };
     let batch = call_or_local(root, use_daemon, &request)?;
     write_report(out, output.json, output.pretty, &batch, || {
         render::contract(&batch, full)
     })?;
+    if batch.items.len() == 1
+        && let Some(EditContractItem::Error { error, .. }) = batch.items.first()
+        && matches!(
+            error.code,
+            ItemErrorCode::UnknownTarget | ItemErrorCode::AmbiguousTarget
+        )
+    {
+        eprintln!("error: {}", error.message);
+        return Ok(ExitCode::from(USAGE_OR_LOOKUP_EXIT_CODE));
+    }
     let errors = batch.items.iter().filter_map(|item| match item {
         EditContractItem::Error { file, .. } => Some(file.as_str()),
         EditContractItem::Ok { .. } => None,
@@ -1245,6 +1258,24 @@ fn contract(
         batch.items.len(),
         "edit contracts",
     ))
+}
+
+fn dedup_targets(values: Vec<String>, key: impl Fn(&str) -> String) -> Vec<String> {
+    let mut seen = HashSet::new();
+    values
+        .into_iter()
+        .filter(|raw| !raw.trim().is_empty())
+        .filter(|raw| seen.insert(key(raw)))
+        .collect()
+}
+
+fn contract_target_key(root: Option<&Path>, raw: &str) -> String {
+    let key = |path: String| ael_engine::lexical_path_key(root, &path).unwrap_or(path);
+    match TargetSpec::in_workspace(root.unwrap_or(Path::new(".")), raw) {
+        TargetSpec::File(path) => format!("P:{}", key(path)),
+        TargetSpec::FileSymbol { file, symbol } => format!("S:{}#{symbol}", key(file)),
+        TargetSpec::Symbol(symbol) => format!("S:{symbol}"),
+    }
 }
 
 fn inspect(

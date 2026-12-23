@@ -490,6 +490,9 @@ impl SnapshotProjection<'_> {
         }
 
         let contract = obligations.into_edit_contract(EditContractFrame {
+            canonical: file.to_owned(),
+            resolution_note: None,
+            requirements: Vec::new(),
             ownership: if exists {
                 OwnershipOutcome::NonSource
             } else {

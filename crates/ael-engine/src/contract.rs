@@ -1,12 +1,11 @@
 //! File-local edit obligations projected from the live workspace bindings.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::target::{PathState, lexical_path, resolve_workspace_path};
 use ael_ast::{
-    IgnoreFilter, Role, SymbolSpan, dir_of, glob_matches, glob_specificity, normalize_rel_path,
-    normalize_repo_path,
+    IgnoreFilter, Role, SymbolSpan, dir_of, glob_matches, glob_specificity, normalize_repo_path,
 };
 use ael_model::views::context::ForbiddenOrigins;
 pub use ael_model::views::contract::OwnershipOutcome;
@@ -15,15 +14,18 @@ use ael_model::views::contract::{
 };
 pub use ael_model::views::{
     AnchoredSymbolDto, BoundVerifierDto, ContractNoteCode, ContractNoteDto, FileKind, ItemError,
-    ItemErrorCode, OwnerClaim, OwnerRef, PinState, SymbolOwnerDto,
+    ItemErrorCode, OwnerClaim, OwnerRef, PinState, SymbolContractFocusDto, SymbolOwnerDto,
+    TestFileProtectionDto,
 };
+use ael_model::views::{DecisionRefDto, ScopeLevel, ScopedRuleDto};
 use ael_model::{EdgeRel, EntityKey, EntityKind, Graph, Pinfile, VerifierRef};
-use fs_err as fs;
 use serde::{Deserialize, Serialize};
 
 use crate::bound::{AnchorResolution, BoundWorkspace};
 use crate::git::GitRepo;
 use crate::map::CorpusStatus;
+use crate::refs::ImporterIndex;
+use crate::{ResolvedTarget, TargetSpec};
 
 /// Edit contracts and per-file errors in request order.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -58,10 +60,8 @@ pub enum EditContractItem {
     derive_more::Deref,
     derive_more::DerefMut,
 )]
+#[serde(transparent)]
 pub struct EditContract {
-    #[serde(flatten)]
-    #[deref]
-    #[deref_mut]
     pub inner: ael_model::views::EditContract,
 }
 
@@ -77,7 +77,7 @@ impl EditContract {
     ) -> Result<Self, ItemError> {
         let mut workspace = ContractWorkspace::new(bound, pin)?;
         let (file, state) = workspace.resolve_path(path)?;
-        Ok(workspace.project(&file, state))
+        Ok(workspace.project(&file, state, None))
     }
 }
 
@@ -106,7 +106,7 @@ impl EditContractBatch {
                         }
                         let workspace = workspace.as_mut().expect("path resolved in workspace");
                         Some(EditContractItem::Ok {
-                            contract: Box::new(workspace.project(&file, state)),
+                            contract: Box::new(workspace.project(&file, state, None)),
                             file,
                         })
                     }
@@ -122,6 +122,55 @@ impl EditContractBatch {
             items,
         }
     }
+
+    /// Resolve file, `FILE#SYMBOL`, and `--symbol NAME` requests in first-seen order.
+    /// Task queries include satisfied requirements and their evidence beyond file-local bindings.
+    #[must_use]
+    pub fn for_targets(
+        bound: &BoundWorkspace<'_>,
+        pin: Option<&Pinfile>,
+        targets: &[String],
+        symbols: &[String],
+        corpus_status: CorpusStatus,
+    ) -> Self {
+        let mut workspace = ContractWorkspace::new(bound, pin);
+        let mut seen = BTreeSet::new();
+        let mut errors = BTreeSet::new();
+        let mut items = Vec::new();
+        let queries = targets
+            .iter()
+            .map(|s| (s, false))
+            .chain(symbols.iter().map(|s| (s, true)));
+        for (raw, force_symbol) in queries {
+            let query = raw.trim();
+            if query.is_empty() {
+                continue;
+            }
+            let resolved = workspace
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|ws| ws.resolve_target(query, force_symbol));
+            match resolved {
+                Ok((target, state)) if seen.insert(target.canonical.clone()) => {
+                    let ws = workspace.as_mut().expect("resolved workspace");
+                    let contract = ws.project(&target.file, state, Some(&target));
+                    items.push(EditContractItem::Ok {
+                        file: target.canonical,
+                        contract: Box::new(contract),
+                    });
+                }
+                Err(error) if errors.insert(query) => items.push(EditContractItem::Error {
+                    file: raw.clone(),
+                    error,
+                }),
+                _ => {}
+            }
+        }
+        Self {
+            corpus_status,
+            items,
+        }
+    }
 }
 
 struct ContractWorkspace<'b, 'a> {
@@ -130,61 +179,12 @@ struct ContractWorkspace<'b, 'a> {
     root: Option<PathBuf>,
     ignore: IgnoreFilter,
     forbidden_origins: ForbiddenOrigins,
+    importers: std::cell::OnceCell<ImporterIndex>,
 }
 
 struct FileAnchors<'a> {
     anchors: Vec<AnchoredSymbolDto>,
     local: FileBindings<'a>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PathState {
-    File,
-    Directory,
-    Prospective,
-}
-
-/// Deduplication key for contract requests. Absolute paths require a matching root.
-/// Filesystem aliases and symlink confinement are checked during resolution.
-#[must_use]
-pub fn lexical_path_key(root: Option<&Path>, input: &str) -> Option<String> {
-    lexical_path(root, input).ok()
-}
-
-fn outside() -> ItemError {
-    ItemError::new(
-        ItemErrorCode::OutsideRepo,
-        "Path escapes the repository root.",
-    )
-}
-
-fn invalid() -> ItemError {
-    ItemError::new(
-        ItemErrorCode::InvalidPath,
-        "Expected a repository file or directory path.",
-    )
-}
-
-fn lexical_path<'a>(
-    roots: impl IntoIterator<Item = &'a Path>,
-    input: &str,
-) -> Result<String, ItemError> {
-    if input.trim().is_empty() || input.contains('\0') {
-        return Err(invalid());
-    }
-    let input = input.replace('\\', "/");
-    let path = Path::new(&input);
-    let relative = if path.is_absolute() {
-        roots
-            .into_iter()
-            .find_map(|root| path.strip_prefix(root).ok())
-            .ok_or_else(outside)?
-            .to_str()
-            .ok_or_else(invalid)?
-    } else {
-        &input
-    };
-    normalize_rel_path(".", relative).ok_or_else(outside)
 }
 
 impl<'b, 'a> ContractWorkspace<'b, 'a> {
@@ -206,72 +206,220 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
             root,
             ignore: IgnoreFilter::new(custom),
             forbidden_origins: ForbiddenOrigins::new(),
+            importers: std::cell::OnceCell::new(),
         })
     }
 
-    fn resolve_path(&self, input: &str) -> Result<(String, PathState), ItemError> {
-        let roots = self
-            .root
-            .as_deref()
-            .into_iter()
-            .chain(self.bound.repo_root());
-        let file = lexical_path(roots, input)?;
-        let Some(root) = &self.root else {
-            if file.is_empty() {
-                return Err(invalid());
-            }
-            let exists = self.bound.repo_files().contains(&file)
-                || self
-                    .bound
-                    .index()
-                    .verification_spans()
-                    .iter()
-                    .any(|span| span.file == file);
-            let state = if exists {
-                PathState::File
-            } else {
-                PathState::Prospective
-            };
-            return Ok((file, state));
+    fn resolve_target(
+        &self,
+        query: &str,
+        force_symbol: bool,
+    ) -> Result<(ResolvedTarget<'b>, PathState), ItemError> {
+        let mut spec = if force_symbol {
+            TargetSpec::Symbol(query.to_owned())
+        } else {
+            TargetSpec::parse_with_index(
+                query,
+                |path| match &self.root {
+                    Some(root) => root.join(path).symlink_metadata().is_ok(),
+                    None => lexical_path(None, path)
+                        .is_ok_and(|file| self.bound.repo_files().contains(&file)),
+                },
+                Some(self.bound.index()),
+            )
         };
+        let state = match &mut spec {
+            TargetSpec::File(file) | TargetSpec::FileSymbol { file, .. } => {
+                let (path, state) = self.resolve_path(file)?;
+                *file = path;
+                state
+            }
+            TargetSpec::Symbol(_) => PathState::File,
+        };
+        let target = match spec.resolve(self.bound.index()) {
+            Ok(target) => target,
+            Err(error)
+                if !force_symbol
+                    && error.code == ItemErrorCode::UnknownTarget
+                    && state == PathState::File =>
+            {
+                let TargetSpec::FileSymbol { file, symbol } = &spec else {
+                    return Err(error);
+                };
+                if symbol.is_empty() {
+                    return Err(error);
+                }
+                return Ok((
+                    ResolvedTarget {
+                        canonical: file.clone(),
+                        file: file.clone(),
+                        symbol: None,
+                        resolution_note: Some(format!(
+                            "Symbol `{symbol}` not indexed in `{file}` (may be macro-generated or private); showing file contract."
+                        )),
+                    },
+                    state,
+                ));
+            }
+            Err(error) => return Err(error),
+        };
+        if matches!(spec, TargetSpec::Symbol(_)) {
+            self.resolve_path(&target.file)?;
+        }
+        Ok((target, state))
+    }
 
-        // Resolve the closest existing ancestor so prospective paths cannot escape via symlinks.
-        let candidate = root.join(file);
-        let mut prefix = candidate.as_path();
-        loop {
-            match prefix.canonicalize() {
-                Ok(resolved) => {
-                    let rel = resolved.strip_prefix(root).map_err(|_| outside())?;
-                    let metadata = fs::metadata(&resolved).map_err(ItemError::workspace)?;
-                    let (path, state) = match (prefix == candidate, metadata.file_type()) {
-                        (true, kind) if kind.is_dir() => (rel.to_path_buf(), PathState::Directory),
-                        (true, kind) if kind.is_file() => (rel.to_path_buf(), PathState::File),
-                        (false, kind) if kind.is_dir() => (
-                            rel.join(candidate.strip_prefix(prefix).expect("ancestor prefix")),
-                            PathState::Prospective,
-                        ),
-                        _ => return Err(invalid()),
-                    };
-                    let file = path.to_str().ok_or_else(invalid)?;
-                    return Ok((if file.is_empty() { "." } else { file }.to_owned(), state));
-                }
-                Err(error) if error.kind() == ErrorKind::NotFound => {
-                    match prefix.symlink_metadata() {
-                        Ok(_) => return Err(invalid()),
-                        Err(error) if error.kind() == ErrorKind::NotFound => {}
-                        Err(error) => return Err(ItemError::workspace(error)),
+    fn test_protection(&self, file: &str, kind: FileKind) -> Option<TestFileProtectionDto> {
+        let graph = self.bound.graph();
+        let mut whole_file_claims = BTreeSet::new();
+        let mut pinned_symbols = BTreeSet::new();
+        for (entity_key, binding) in &graph.impl_bindings {
+            for verifier in &binding.verifiers {
+                match verifier {
+                    VerifierRef::File(file_ref) => {
+                        if normalize_repo_path(&file_ref.path).as_ref() == file {
+                            whole_file_claims.insert(entity_key.to_string());
+                        }
                     }
-                    if prefix == root {
-                        return Err(ItemError::workspace(error));
+                    VerifierRef::Symbol(symbol) => {
+                        if self.bound.verifier_symbol_hits_file(symbol, file) {
+                            pinned_symbols.insert(symbol.name.clone());
+                        }
                     }
-                    prefix = prefix
-                        .parent()
-                        .expect("candidate is below the workspace root");
+                    VerifierRef::Label(label) => {
+                        if self.bound.verifier_label_hits_file(entity_key, label, file) {
+                            pinned_symbols.insert(format!("@ael:{}", label.tag));
+                        }
+                    }
                 }
-                Err(error) if error.kind() == ErrorKind::NotADirectory => return Err(invalid()),
-                Err(error) => return Err(ItemError::workspace(error)),
             }
         }
+        if kind != FileKind::Test && whole_file_claims.is_empty() && pinned_symbols.is_empty() {
+            return None;
+        }
+        let protection = if !whole_file_claims.is_empty() {
+            "whole_file"
+        } else if !pinned_symbols.is_empty() {
+            "symbol_pinned"
+        } else {
+            "unpinned"
+        };
+        Some(TestFileProtectionDto {
+            protection: protection.to_owned(),
+            whole_file_claims: whole_file_claims.into_iter().collect(),
+            pinned_symbols: pinned_symbols.into_iter().collect(),
+        })
+    }
+
+    fn project_symbol_focus(
+        &self,
+        file: &str,
+        span: &SymbolSpan,
+        is_test: bool,
+        verifier_entities: &BTreeSet<EntityKey>,
+    ) -> SymbolContractFocusDto {
+        let bound = self.bound;
+        let index = bound.index();
+        let owners: Vec<String> = bound
+            .symbol_owners(span)
+            .into_iter()
+            .map(ToString::to_string)
+            .collect();
+        let mut code_entities = BTreeSet::new();
+        if let Some(bindings) = bound.concrete_bindings(span) {
+            code_entities.extend(bindings.owners().cloned());
+        }
+        let direct_entities: Vec<String> = code_entities
+            .union(verifier_entities)
+            .map(ToString::to_string)
+            .collect();
+        let verifier_owners: Vec<&EntityKey> = if is_test {
+            verifier_entities.iter().collect()
+        } else {
+            code_entities.iter().collect()
+        };
+        let mut direct_verifiers = self.verifiers(verifier_owners.into_iter(), None);
+        direct_verifiers.sort_by(|a, b| {
+            (
+                &a.entity,
+                &a.kind,
+                &a.target,
+                &a.file,
+                a.line,
+                &a.purpose,
+                a.pin_state,
+            )
+                .cmp(&(
+                    &b.entity,
+                    &b.kind,
+                    &b.target,
+                    &b.file,
+                    b.line,
+                    &b.purpose,
+                    b.pin_state,
+                ))
+        });
+        direct_verifiers.dedup();
+        let observed_importers = self
+            .importers
+            .get_or_init(|| ImporterIndex::build(index))
+            .summary(index, file, Some(span));
+        SymbolContractFocusDto {
+            file: file.to_owned(),
+            symbol: span.canonical_name().into_owned(),
+            kind: span.kind().as_str().to_owned(),
+            lines: [span.start_line(), span.end_line()],
+            is_test_entry: span.is_test_entry(),
+            owners,
+            direct_entities,
+            direct_verifiers,
+            observed_importers,
+        }
+    }
+
+    fn verifier_entities_for_symbol(
+        &self,
+        file: &str,
+        span: &SymbolSpan,
+        is_test: bool,
+    ) -> BTreeSet<EntityKey> {
+        let bound = self.bound;
+        bound
+            .graph()
+            .impl_bindings
+            .iter()
+            .filter(|(_, binding)| {
+                binding.verifiers.iter().any(|verifier| match verifier {
+                    VerifierRef::Symbol(sym) => bound.verifier_symbol_hits_span(sym, span),
+                    VerifierRef::File(file_ref) => {
+                        is_test && normalize_repo_path(&file_ref.path).as_ref() == file
+                    }
+                    VerifierRef::Label(_) => false,
+                })
+            })
+            .map(|(entity_key, _)| entity_key.clone())
+            .collect()
+    }
+
+    fn resolve_path(&self, input: &str) -> Result<(String, PathState), ItemError> {
+        if let Some(root) = &self.root {
+            return resolve_workspace_path(root, self.bound.repo_root(), input);
+        }
+        let file = lexical_path(None, input)?;
+        if file.is_empty() {
+            return Err(ItemError::new(
+                ItemErrorCode::InvalidPath,
+                "Expected a repository path.",
+            ));
+        }
+        let state = if self.bound.repo_files().contains(&file)
+            || self.bound.index().role(&file).is_some()
+        {
+            PathState::File
+        } else {
+            PathState::Prospective
+        };
+        Ok((file, state))
     }
 
     // A language-recognized path carries its adapter role unless `[ael] ignore` excludes it.
@@ -294,7 +442,13 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
         }
     }
 
-    fn project(&mut self, file: &str, state: PathState) -> EditContract {
+    fn project(
+        &mut self,
+        file: &str,
+        state: PathState,
+        target: Option<&ResolvedTarget<'_>>,
+    ) -> EditContract {
+        let focus = target.and_then(|query| query.symbol);
         let bound = self.bound;
         let graph = bound.graph();
         let indexed = bound.index().contains_file(file);
@@ -336,15 +490,73 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
             PathState::Directory => !file_owners.is_empty(),
             PathState::Prospective => ownership == OwnershipOutcome::Owned,
         };
-        let FileAnchors { anchors, local } = self.anchors(file);
+        let FileAnchors { anchors, mut local } = self.anchors(file, focus);
         let symbol_ownership = (state != PathState::Directory && kind != FileKind::Irrelevant)
             .then(|| collect_symbol_ownership(bound, file))
             .flatten();
-        let verified: Vec<_> = bound
-            .entities_for_verifier_path(file, bound.index())
-            .into_iter()
-            .map(|entity| &entity.key)
-            .collect();
+        let focus_is_test = focus.is_some_and(|span| {
+            span.is_test() || bound.index().role(file) == Some(Role::Test) || kind == FileKind::Test
+        });
+        let focus_verifiers =
+            focus.map(|span| self.verifier_entities_for_symbol(file, span, focus_is_test));
+        let verified: Vec<_> = if let Some(entities) = &focus_verifiers {
+            entities
+                .iter()
+                .filter_map(|key| graph.entities.get_key_value(key).map(|(key, _)| key))
+                .collect()
+        } else {
+            bound
+                .entities_for_verifier_path(file, bound.index())
+                .into_iter()
+                .map(|entity| &entity.key)
+                .collect()
+        };
+        if focus.is_some() {
+            local.entities.extend(verified.iter().copied());
+        }
+        let subjects = if target.is_some() {
+            graph.applicable_subjects(
+                local
+                    .entities
+                    .iter()
+                    .copied()
+                    .chain(file_owners.iter().copied()),
+            )
+        } else {
+            BTreeSet::new()
+        };
+        let mut requirements = Vec::new();
+        for &key in &subjects {
+            if key.kind != EntityKind::Requirement {
+                continue;
+            }
+            let Some(entity) = graph.entities.get(key) else {
+                continue;
+            };
+            let via = graph
+                .incoming(key)
+                .iter()
+                .find(|edge| edge.rel == EdgeRel::Satisfies && subjects.contains(&edge.src))
+                .map_or(key, |edge| &edge.src);
+            requirements.push(ScopedRuleDto {
+                entity: key.to_string(),
+                title: entity.title.clone(),
+                category: "requirement".to_owned(),
+                statement: entity.statement.clone(),
+                description: entity.description.clone(),
+                rationale: entity.rationale.clone(),
+                via: via.to_string(),
+                scope: if via.kind == EntityKind::Component {
+                    ScopeLevel::Component
+                } else {
+                    ScopeLevel::Symbol
+                },
+                when: entity.config_gates().to_vec(),
+                assumes: Vec::new(),
+                bounds: graph.bounds_for_entity(key),
+            });
+            local.entities.insert(key);
+        }
         let primary_owners = (boundaries_enforced && state != PathState::Directory)
             .then(|| bound.primary_file_components(file));
         let forbid_owners = if !boundaries_enforced {
@@ -379,7 +591,7 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
             }
             imports
         };
-        let obligations = ContractObligations::derive(
+        let mut obligations = ContractObligations::derive(
             graph,
             FileObligationInputs {
                 owners: &file_owners,
@@ -394,6 +606,27 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
                 },
             },
         );
+        let mut seen: BTreeSet<_> = obligations
+            .decisions
+            .iter()
+            .map(|d| d.entity.clone())
+            .collect();
+        for subject in subjects {
+            if focus.is_none() && subject.kind != EntityKind::Requirement {
+                continue;
+            }
+            for decision in graph.decisions_for(subject) {
+                let entity = decision.key.to_string();
+                if seen.insert(entity.clone()) {
+                    obligations.decisions.push(DecisionRefDto {
+                        entity,
+                        via: subject.to_string(),
+                        title: Some(decision.title),
+                        statement: Some(decision.statement),
+                    });
+                }
+            }
+        }
         let owners: BTreeMap<_, _> = owner_globs
             .into_iter()
             .filter_map(|(key, glob)| {
@@ -429,12 +662,13 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
             || self.verifiers(verified.iter().copied(), Some(file)),
         );
         let component_verifiers = self.verifiers(obligations.component_verifier_owners(), None);
-        let tests = if state == PathState::Directory || kind == FileKind::Irrelevant {
-            Vec::new()
-        } else {
-            self.colocated_tests(file)
-        };
-        let under_test = if kind == FileKind::Test && state == PathState::File {
+        let tests =
+            if focus.is_some() || state == PathState::Directory || kind == FileKind::Irrelevant {
+                Vec::new()
+            } else {
+                self.colocated_tests(file)
+            };
+        let under_test = if focus.is_none() && kind == FileKind::Test && state == PathState::File {
             self.under_test(file)
         } else {
             Vec::new()
@@ -462,25 +696,43 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
                 ),
             });
         }
-        let symbol_owners = symbol_ownership
+        let mut symbol_owners = symbol_ownership
             .map(|ownership| ownership.entries)
             .unwrap_or_default();
-        EditContract {
-            inner: obligations.into_edit_contract(EditContractFrame {
-                kind,
-                ownership,
-                exists: state != PathState::Prospective,
-                notes,
-                owners: owners.into_values().collect(),
-                symbol_owners,
-                boundaries_enforced,
-                anchors,
-                verifiers,
-                component_verifiers,
-                tests,
-                under_test,
-            }),
+        if let Some(span) = focus {
+            symbol_owners.retain(|entry| span.canonical_name_eq(&entry.symbol));
         }
+        let mut inner = obligations.into_edit_contract(EditContractFrame {
+            requirements,
+            canonical: target
+                .map_or(file, |query| query.canonical.as_str())
+                .to_owned(),
+            resolution_note: target.and_then(|query| query.resolution_note.clone()),
+            kind,
+            ownership,
+            exists: state != PathState::Prospective,
+            notes,
+            owners: owners.into_values().collect(),
+            symbol_owners,
+            boundaries_enforced,
+            anchors,
+            verifiers,
+            component_verifiers,
+            tests,
+            under_test,
+        });
+        inner.target_symbol = focus.map(|span| {
+            self.project_symbol_focus(
+                file,
+                span,
+                focus_is_test,
+                focus_verifiers.as_ref().expect("focus verifiers"),
+            )
+        });
+        inner.test_protection = (state != PathState::Directory)
+            .then(|| self.test_protection(file, kind))
+            .flatten();
+        EditContract { inner }
     }
 
     fn git_excludes(&self, file: &str) -> Option<bool> {
@@ -540,7 +792,7 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
         owners
     }
 
-    fn anchors(&self, file: &str) -> FileAnchors<'b> {
+    fn anchors(&self, file: &str, focus: Option<&SymbolSpan>) -> FileAnchors<'b> {
         let mut local = FileBindings::default();
         let mut anchors: Vec<_> = self
             .bound
@@ -548,12 +800,13 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
             .file(file)
             .iter()
             .filter(|span| !span.is_import() && span.is_production())
+            .filter(|span| focus.is_none_or(|target| target.bytes == span.bytes))
             .filter_map(|span| {
                 let bindings = self.bound.concrete_bindings(span)?;
                 local.entities.extend(bindings.owners());
                 let symbol = span.canonical_name();
                 Some(AnchoredSymbolDto {
-                    pin_state: pin_state(self.pin, bindings.owners(), &symbol, span),
+                    pin_state: pin_state(self.pin, bindings.owners(), span),
                     lines: [span.start_line(), span.end_line()],
                     signature: span.signature().map(str::to_owned),
                     ..bindings.anchor(symbol.into_owned())
@@ -562,8 +815,24 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
             .collect();
         anchors.sort_by(|a, b| a.lines.cmp(&b.lines).then_with(|| a.symbol.cmp(&b.symbol)));
         if let Some(bindings) = self.bound.file_bindings(file) {
-            local.entities.extend(&bindings.entities);
             local.sites.clone_from(&bindings.sites);
+            local.entities.extend(&bindings.entities);
+            if let Some(span) = focus {
+                local.sites.retain(|site| {
+                    site.label.as_ref().is_none_or(|label| {
+                        (span.start_line()..=span.end_line()).contains(&label.line)
+                    })
+                });
+                local.entities.retain(|key| {
+                    local
+                        .sites
+                        .iter()
+                        .any(|site| site.entity == key.to_string())
+                        || anchors
+                            .iter()
+                            .any(|anchor| anchor.entities.contains(&key.to_string()))
+                });
+            }
         }
         FileAnchors { anchors, local }
     }
@@ -622,15 +891,24 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
         let mut verifiers = Vec::new();
         for key in entities {
             for verifier in self.bound.graph().verifier_refs(key) {
-                let mut locations = Vec::new();
+                let mut locations: Vec<(Option<String>, Option<usize>, Option<SymbolSpan>)> =
+                    Vec::new();
                 match verifier {
                     VerifierRef::File(file) => {
-                        locations.push((Some(normalize_repo_path(&file.path).into_owned()), None));
+                        locations.push((
+                            Some(normalize_repo_path(&file.path).into_owned()),
+                            None,
+                            None,
+                        ));
                     }
                     VerifierRef::Symbol(symbol) => {
                         let (resolution, matches) = self.bound.resolve_verification_symbol(symbol);
                         let location = |span: &SymbolSpan| {
-                            (Some(span.file.as_str().to_owned()), Some(span.start_line()))
+                            (
+                                Some(span.file.as_str().to_owned()),
+                                Some(span.start_line()),
+                                Some(span.clone()),
+                            )
                         };
                         match resolution {
                             AnchorResolution::Unique(span) => locations.push(location(span)),
@@ -643,6 +921,7 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
                                     .as_deref()
                                     .map(|file| normalize_repo_path(file).into_owned()),
                                 None,
+                                None,
                             )),
                         }
                     }
@@ -653,31 +932,33 @@ impl<'b, 'a> ContractWorkspace<'b, 'a> {
                                 .index()
                                 .resolve_label(&files, label.as_str())
                                 .into_iter()
-                                .map(|span| (Some(span.file.as_str().to_owned()), Some(span.line))),
+                                .map(|span| {
+                                    (Some(span.file.as_str().to_owned()), Some(span.line), None)
+                                }),
                         );
                         if locations.is_empty() {
-                            locations.push((None, None));
+                            locations.push((None, None, None));
                         }
                     }
                 }
-                verifiers.extend(
-                    locations
-                        .into_iter()
-                        .filter(|(file, _)| {
-                            only_file.is_none_or(|path| file.as_deref() == Some(path))
-                        })
-                        .map(|(file, line)| BoundVerifierDto {
-                            file,
-                            line,
-                            ..BoundVerifierDto::declared(key, verifier)
-                        }),
-                );
+                for (file, line, span) in locations {
+                    if !only_file.is_none_or(|path| file.as_deref() == Some(path)) {
+                        continue;
+                    }
+                    let pin_state =
+                        verifier_pin_state(self.bound, self.pin, key, verifier, span.as_ref());
+                    verifiers.push(BoundVerifierDto {
+                        file,
+                        line,
+                        pin_state,
+                        ..BoundVerifierDto::declared(key, verifier)
+                    });
+                }
             }
         }
         verifiers
     }
 }
-
 struct SymbolOwnership<'a> {
     entries: Vec<SymbolOwnerDto>,
     unbound: Vec<String>,
@@ -752,34 +1033,53 @@ pub(crate) fn unbound_symbols(bound: &BoundWorkspace<'_>, file: &str) -> Vec<Str
         .unwrap_or_default()
 }
 
+fn anchor_pin_to_contract_pin(status: crate::anchor_recipe::AnchorPinStatus) -> PinState {
+    match status {
+        crate::anchor_recipe::AnchorPinStatus::Unavailable => PinState::Unavailable,
+        crate::anchor_recipe::AnchorPinStatus::Unpinned => PinState::Unpinned,
+        crate::anchor_recipe::AnchorPinStatus::Match => PinState::Match,
+        crate::anchor_recipe::AnchorPinStatus::Drifted => PinState::SignatureChanged,
+    }
+}
+
+fn verifier_pin_state(
+    bound: &BoundWorkspace<'_>,
+    pin: Option<&Pinfile>,
+    owner: &EntityKey,
+    verifier: &VerifierRef,
+    span: Option<&SymbolSpan>,
+) -> Option<PinState> {
+    if pin.is_none() {
+        return Some(PinState::Unavailable);
+    }
+    match verifier {
+        VerifierRef::Symbol(_) => {
+            let Some(span) = span else {
+                return Some(PinState::Unpinned);
+            };
+            crate::drift::pin::compare_verifier_symbol_pin(pin, owner, span)
+                .map(anchor_pin_to_contract_pin)
+        }
+        VerifierRef::File(file_ref) => {
+            let path = normalize_repo_path(&file_ref.path);
+            crate::drift::pin::compare_verifier_file_pin(bound, pin, owner, path.as_ref())
+                .map(anchor_pin_to_contract_pin)
+        }
+        VerifierRef::Label(_) => Some(PinState::Unavailable),
+    }
+}
+
 fn pin_state<'a>(
     pin: Option<&Pinfile>,
     owners: impl Iterator<Item = &'a EntityKey>,
-    symbol: &str,
     span: &SymbolSpan,
 ) -> PinState {
     let Some(pin) = pin else {
         return PinState::Unavailable;
     };
-    let signature = crate::drift::signature_hash(span, pin.scheme);
     owners
-        .filter(|key| key.kind != EntityKind::Component)
-        .map(|key| {
-            let Some(entry) = pin
-                .entities
-                .get(key)
-                .and_then(|entity| entity.signatures.get(symbol))
-            else {
-                return PinState::Unpinned;
-            };
-            if entry.signature_hash != signature {
-                PinState::SignatureChanged
-            } else if entry.file != span.file.as_str() {
-                PinState::Unpinned
-            } else {
-                PinState::Match
-            }
-        })
+        .filter_map(|key| crate::drift::pin::compare_code_symbol_pin(Some(pin), key, span))
+        .map(anchor_pin_to_contract_pin)
         .max()
         .unwrap_or(PinState::Unpinned)
 }
@@ -854,3 +1154,153 @@ fn glob_directory(glob: &str) -> &str {
 }
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod protection_tests {
+    use super::*;
+    use ael_testkit::TestRepo;
+    use ael_testkit::contract::protection_repo;
+
+    fn bound_repo(repo: &TestRepo) -> (ael_model::Workspace, ael_ast::SymbolIndex) {
+        let workspace = ael_kcl::load_workspace(repo.root()).unwrap();
+        assert!(
+            workspace.compile_error_messages().is_empty(),
+            "{:?}",
+            workspace.compile_error_messages()
+        );
+        let index = ael_langs::builtins().build_index(repo.root(), &[]);
+        (workspace, index)
+    }
+
+    #[test]
+    fn contract_projects_test_file_protection_states() {
+        let repo = protection_repo();
+        let (workspace, index) = bound_repo(&repo);
+        let bound = BoundWorkspace::new(repo.root(), &workspace.graph, &index);
+
+        let whole = EditContract::for_path(&bound, None, "tests/whole.rs").unwrap();
+        assert_eq!(
+            whole.test_protection,
+            Some(TestFileProtectionDto {
+                protection: "whole_file".to_owned(),
+                whole_file_claims: vec![
+                    "invariant.whole_a".to_owned(),
+                    "invariant.whole_b".to_owned(),
+                    "invariant.whole_c".to_owned(),
+                    "invariant.whole_d".to_owned(),
+                ],
+                pinned_symbols: Vec::new(),
+            })
+        );
+
+        let pinned = EditContract::for_path(&bound, None, "tests/pinned.rs").unwrap();
+        assert_eq!(
+            pinned.test_protection,
+            Some(TestFileProtectionDto {
+                protection: "symbol_pinned".to_owned(),
+                whole_file_claims: Vec::new(),
+                pinned_symbols: vec!["pinned_one".to_owned(), "pinned_two".to_owned()],
+            })
+        );
+
+        let unpinned = EditContract::for_path(&bound, None, "tests/unpinned.rs").unwrap();
+        assert_eq!(
+            unpinned.test_protection,
+            Some(TestFileProtectionDto {
+                protection: "unpinned".to_owned(),
+                whole_file_claims: Vec::new(),
+                pinned_symbols: Vec::new(),
+            })
+        );
+
+        let production = EditContract::for_path(&bound, None, "src/lib.rs").unwrap();
+        assert_eq!(production.test_protection, None);
+        let wire = serde_json::to_value(&production).unwrap();
+        assert!(wire.get("test_protection").is_none());
+    }
+
+    #[test]
+    fn contract_falls_back_to_file_when_existing_file_symbol_is_unindexed() {
+        let repo = protection_repo();
+        let (workspace, index) = bound_repo(&repo);
+        let bound = BoundWorkspace::new(repo.root(), &workspace.graph, &index);
+
+        let batch = EditContractBatch::for_targets(
+            &bound,
+            None,
+            &["src/lib.rs#MacroGenerated".to_owned()],
+            &[],
+            CorpusStatus::Complete,
+        );
+        let [EditContractItem::Ok { file, contract }] = batch.items.as_slice() else {
+            panic!("expected file-level fallback, got {:?}", batch.items);
+        };
+        assert_eq!(file, "src/lib.rs");
+        assert_eq!(contract.canonical, "src/lib.rs");
+        assert!(contract.target_symbol.is_none());
+        assert_eq!(
+            contract.resolution_note.as_deref(),
+            Some(
+                "Symbol `MacroGenerated` not indexed in `src/lib.rs` (may be macro-generated or private); showing file contract."
+            )
+        );
+    }
+
+    #[test]
+    fn contract_keeps_errors_for_missing_files_and_symbol_queries() {
+        let repo = protection_repo();
+        let (workspace, index) = bound_repo(&repo);
+        let bound = BoundWorkspace::new(repo.root(), &workspace.graph, &index);
+
+        for (targets, symbols) in [
+            (vec!["src/missing.rs#MacroGenerated".to_owned()], vec![]),
+            (vec![], vec!["MacroGenerated".to_owned()]),
+        ] {
+            let batch = EditContractBatch::for_targets(
+                &bound,
+                None,
+                &targets,
+                &symbols,
+                CorpusStatus::Complete,
+            );
+            assert!(
+                matches!(
+                    batch.items.as_slice(),
+                    [EditContractItem::Error { error, .. }]
+                        if error.code == ItemErrorCode::UnknownTarget
+                ),
+                "unexpected items for {targets:?} {symbols:?}: {:?}",
+                batch.items
+            );
+        }
+
+        let mixed = EditContractBatch::for_targets(
+            &bound,
+            None,
+            &["src/lib.rs".to_owned()],
+            &["MacroGenerated".to_owned()],
+            CorpusStatus::Complete,
+        );
+        assert!(
+            matches!(
+                mixed.items.as_slice(),
+                [EditContractItem::Ok { .. }, EditContractItem::Error { error, .. }]
+                    if error.code == ItemErrorCode::UnknownTarget
+            ),
+            "unexpected mixed items: {:?}",
+            mixed.items
+        );
+
+        let outside = EditContractBatch::for_targets(
+            &bound,
+            None,
+            &["../outside.rs#MacroGenerated".to_owned()],
+            &[],
+            CorpusStatus::Complete,
+        );
+        assert!(matches!(
+            outside.items.as_slice(),
+            [EditContractItem::Error { error, .. }] if error.code == ItemErrorCode::OutsideRepo
+        ));
+    }
+}

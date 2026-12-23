@@ -34,7 +34,9 @@ use tempfile::TempDir;
 
 use crate::bound::BoundWorkspace;
 use crate::change;
-use crate::context::{ContextBuilder, ContextEnvelope, ContextOptions};
+use crate::context::{
+    ContextBuilder, ContextEnvelope, ContextOptions, ContextScope, SnippetOptions,
+};
 use crate::diff::DiffReport;
 use crate::drift::{CodeDriftComparer, DriftBase, PrecedentCache};
 use crate::error::{EngineError, EngineResult};
@@ -642,6 +644,40 @@ impl Engine {
         &mut self,
         paths: &[String],
     ) -> EngineResult<crate::contract::EditContractBatch> {
+        self.contract_batch(|bound, pin, corpus_status| {
+            crate::contract::EditContractBatch::for_paths(bound, pin, paths, corpus_status)
+        })
+    }
+
+    /// Build edit contracts for positional file / `FILE#SYMBOL` targets and repeatable
+    /// `--symbol NAME` queries in first-seen order, preserving `(path, symbol)` identity.
+    ///
+    /// # Errors
+    /// Returns an error if `.ael/` is missing or fails to compile.
+    pub fn edit_contracts_with_symbols(
+        &mut self,
+        targets: &[String],
+        symbols: &[String],
+    ) -> EngineResult<crate::contract::EditContractBatch> {
+        self.contract_batch(|bound, pin, corpus_status| {
+            crate::contract::EditContractBatch::for_targets(
+                bound,
+                pin,
+                targets,
+                symbols,
+                corpus_status,
+            )
+        })
+    }
+
+    fn contract_batch(
+        &mut self,
+        build: impl FnOnce(
+            &BoundWorkspace<'_>,
+            Option<&Pinfile>,
+            crate::map::CorpusStatus,
+        ) -> crate::contract::EditContractBatch,
+    ) -> EngineResult<crate::contract::EditContractBatch> {
         self.live
             .ensure_loaded(&self.config.repo_root, &self.ael_dir)?;
         let ws = self.live.workspace().unwrap();
@@ -654,12 +690,7 @@ impl Engine {
         } else {
             crate::map::CorpusStatus::Partial
         };
-        Ok(crate::contract::EditContractBatch::for_paths(
-            &bound,
-            pin.as_ref(),
-            paths,
-            corpus_status,
-        ))
+        Ok(build(&bound, pin.as_ref(), corpus_status))
     }
 
     /// Build a batched [`crate::history::HistoryBatch`] for one or more entity targets.
@@ -707,19 +738,46 @@ impl Engine {
         queries: &[String],
         opts: &ContextOptions,
     ) -> EngineResult<ContextEnvelope> {
+        self.context_for_display(queries, opts.snippets, Some(opts.scope))
+    }
+
+    /// Compact displays (no explicit scope) need the full neighborhood for shared claims.
+    ///
+    /// # Errors
+    /// Returns an error if the workspace or its pins cannot be loaded.
+    pub fn context_for_display(
+        &mut self,
+        queries: &[String],
+        snippets: Option<SnippetOptions>,
+        scope: Option<ContextScope>,
+    ) -> EngineResult<ContextEnvelope> {
         self.live
             .ensure_loaded(&self.config.repo_root, &self.ael_dir)?;
         let ws = self.live.workspace().unwrap();
+        let scope = scope.unwrap_or_else(|| {
+            let root_keys: BTreeSet<_> = queries
+                .iter()
+                .flat_map(|q| ws.graph.search(q))
+                .map(|hit| &hit.key)
+                .collect();
+            if root_keys.len() == 1 {
+                ContextScope::Essential
+            } else {
+                ContextScope::Full
+            }
+        });
         let bound = self
             .bound_live()
             .with_path_ignore(&self.live.workspace_config().unwrap().exclude);
         let pin = SpecDir::new(&self.config.repo_root)
             .read_pins()
             .map_err(|e| EngineError::InvalidInput(format!("{e:#}")))?;
-        Ok(ContextBuilder::new(&bound, *opts)
-            .with_pinfile(pin.as_ref())
-            .with_compile_errors(ws.compile_error_messages())
-            .build(queries))
+        Ok(
+            ContextBuilder::new(&bound, ContextOptions { snippets, scope })
+                .with_pinfile(pin.as_ref())
+                .with_compile_errors(ws.compile_error_messages())
+                .build(queries),
+        )
     }
 
     /// Compute a rename-aware semantic diff and code-drift report between `base` and `head`.

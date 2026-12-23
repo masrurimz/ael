@@ -13,7 +13,9 @@ use ael_ast::{
     SymbolSpan, glob_specificity, normalize_repo_path,
 };
 use ael_model::views::contract::{CodeLabelDto, FileBindings, SymbolBindings};
-use ael_model::{CodeRef, EdgeRel, Entity, EntityKey, EntityKind, Graph, SymbolRef, VerifierRef};
+use ael_model::{
+    CodeRef, EdgeRel, Entity, EntityKey, EntityKind, Graph, LabelRef, SymbolRef, VerifierRef,
+};
 
 use crate::drift::CoverageSummary;
 use crate::git::{GitRepo, SourceSnapshot};
@@ -639,6 +641,42 @@ impl<'a> BoundWorkspace<'a> {
         sym: &SymbolRef,
     ) -> (AnchorResolution<'a>, Vec<&'a SymbolSpan>) {
         AnchorResolution::resolve_verification(self.index, sym)
+    }
+
+    /// Whether a verification symbol reference resolves to a declaration in `file`.
+    pub(crate) fn verifier_symbol_hits_file(&self, sym: &SymbolRef, file: &str) -> bool {
+        let (resolution, matches) = self.resolve_verification_symbol(sym);
+        match resolution {
+            AnchorResolution::Unique(span) => span.file.as_str() == file,
+            AnchorResolution::Ambiguous => matches.iter().any(|span| span.file.as_str() == file),
+            AnchorResolution::Missing => sym
+                .file
+                .as_deref()
+                .is_some_and(|path| normalize_repo_path(path).as_ref() == file),
+        }
+    }
+
+    /// Whether a verification symbol reference resolves to exactly `span`.
+    pub(crate) fn verifier_symbol_hits_span(&self, sym: &SymbolRef, span: &SymbolSpan) -> bool {
+        matches!(
+            self.resolve_verification_symbol(sym).0,
+            AnchorResolution::Unique(found)
+                if found.file == span.file && found.bytes == span.bytes
+        )
+    }
+
+    /// Whether a verification label resolves to a declaration in `file`.
+    pub(crate) fn verifier_label_hits_file(
+        &self,
+        entity_key: &EntityKey,
+        label: &LabelRef,
+        file: &str,
+    ) -> bool {
+        let scoped = self.verifier_scoped_files(entity_key);
+        self.index
+            .resolve_label(&scoped, label.as_str())
+            .iter()
+            .any(|span| span.file.as_str() == file)
     }
 
     /// Resolve a `Component`'s `impl.symbol(...)` ownership claim against production declarations.

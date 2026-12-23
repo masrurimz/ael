@@ -305,6 +305,30 @@ pub(crate) fn compare_label_pin(
     )
 }
 
+/// Shared pin-state comparison for an `impl.file(...)` verifier.
+pub(crate) fn compare_verifier_file_pin(
+    bound: &BoundWorkspace<'_>,
+    pin: Option<&Pinfile>,
+    entity: &EntityKey,
+    rel_path: &str,
+) -> Option<AnchorPinStatus> {
+    let Some(pin) = pin else {
+        return Some(AnchorPinStatus::Unavailable);
+    };
+    let Some(entry) = pin
+        .entities
+        .get(entity)
+        .and_then(|e| e.verifier_files.get(rel_path))
+    else {
+        return Some(AnchorPinStatus::Unpinned);
+    };
+    Some(match bound.file_content_hash(rel_path) {
+        Some(hash) if hash == entry.content_hash => AnchorPinStatus::Match,
+        Some(_) => AnchorPinStatus::Drifted,
+        None => AnchorPinStatus::Unpinned,
+    })
+}
+
 pub(crate) fn pin_symbol(span: &SymbolSpan, scheme: u32) -> (String, PinnedSymbol) {
     let canonical = span.canonical_name().into_owned();
     let signature_hash = signature_hash(span, scheme);
@@ -856,13 +880,16 @@ impl BoundWorkspace<'_> {
     }
 
     pub(super) fn pin_file_entry(&self, rel_path: &str) -> Option<PinnedFile> {
+        self.file_content_hash(rel_path)
+            .map(|content_hash| PinnedFile { content_hash })
+    }
+
+    pub(crate) fn file_content_hash(&self, rel_path: &str) -> Option<String> {
         let path = ael_ast::RepoPath::new(rel_path);
         self.snapshot
             .bytes
             .get(path.as_str())
-            .map(|bytes| PinnedFile {
-                content_hash: blake3_hex(bytes),
-            })
+            .map(|bytes| blake3_hex(bytes))
     }
 
     pub(crate) fn live_pins(&self, scheme: u32) -> PinProjection {

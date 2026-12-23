@@ -77,7 +77,7 @@ pub use crate::context::{
     AnchorPinKind, ContextBuilder, ContextEnvelope, ContextOptions, ContextScope, SnippetOptions,
     UnresolvedAnchor,
 };
-pub use crate::contract::{EditContract, EditContractBatch, EditContractItem, lexical_path_key};
+pub use crate::contract::{EditContract, EditContractBatch, EditContractItem};
 pub use crate::diff::{
     BreakingChange, ContractTextChange, DiffReport, EntityChange, FieldChange, GraphDiff,
 };
@@ -120,7 +120,7 @@ pub use crate::vet::{
 };
 pub use ael_ast::{IgnoreFilter, RepoPath};
 pub use ael_kcl::{InitReport, KclError, has_authored_files, init_workspace_with_ignores};
-pub use target::{ResolvedTarget, TargetSpec};
+pub use target::{ResolvedTarget, TargetSpec, lexical_path_key};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[schemars(rename = "Findings_{T}")]

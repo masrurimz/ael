@@ -57,6 +57,32 @@ impl<'a> PendingGates<'a> {
     }
 }
 
+fn shared_claims(env: &ContextEnvelope) -> BTreeSet<&EntityKey> {
+    let mut links = BTreeMap::<_, BTreeSet<_>>::new();
+    if env.roots.len() > 1 {
+        for edge in &env.root_edges {
+            for (root, claim) in [(&edge.src, &edge.dst), (&edge.dst, &edge.src)] {
+                if env.roots.contains(root)
+                    && !env.roots.contains(claim)
+                    && matches!(
+                        claim.kind,
+                        EntityKind::Requirement
+                            | EntityKind::Invariant
+                            | EntityKind::Constraint
+                            | EntityKind::Decision
+                    )
+                {
+                    links.entry(claim).or_default().insert(root);
+                }
+            }
+        }
+    }
+    links
+        .into_iter()
+        .filter_map(|(claim, roots)| (roots.len() > 1).then_some(claim))
+        .collect()
+}
+
 /// Expand only the requested rows. Relations include references omitted from semantic traversal.
 pub fn compact_context(env: &ContextEnvelope) -> String {
     let mut groups = BTreeMap::<_, BTreeSet<_>>::new();
@@ -89,20 +115,18 @@ pub fn compact_context(env: &ContextEnvelope) -> String {
         };
         lines.push(format!("{prefix}{relation}: {}", code_list(ids)));
     }
+    let shared = shared_claims(env);
+    let include = |key: &EntityKey| roots.contains(key) || shared.contains(key);
     let mut direct = env.clone();
     direct
         .entities
-        .retain(|e| roots.contains(&e.key) || env.direct_invariants().contains(&e.key));
-    direct.impl_bindings.retain(|key, _| roots.contains(key));
-    direct
-        .resolved_anchors
-        .retain(|a| roots.contains(&a.entity));
-    direct
-        .unresolved_anchors
-        .retain(|a| roots.contains(&a.entity));
+        .retain(|e| include(&e.key) || env.direct_invariants().contains(&e.key));
+    direct.impl_bindings.retain(|key, _| include(key));
+    direct.resolved_anchors.retain(|a| include(&a.entity));
+    direct.unresolved_anchors.retain(|a| include(&a.entity));
     direct
         .config_gates
-        .retain(|g| roots.contains(&g.entity) || env.direct_invariants().contains(&g.entity));
+        .retain(|g| include(&g.entity) || env.direct_invariants().contains(&g.entity));
     direct.tradeoffs.retain(|t| roots.contains(&t.key));
     render_context(
         &direct,
@@ -111,7 +135,7 @@ pub fn compact_context(env: &ContextEnvelope) -> String {
             decisions: env
                 .entities
                 .iter()
-                .filter(|e| e.as_decision().is_some() && !roots.contains(&e.key))
+                .filter(|e| e.as_decision().is_some() && !include(&e.key))
                 .collect(),
             omitted: env.full_neighbor_count - (direct.entities.len() - roots.len()),
             query: roots.iter().join(" "),
@@ -847,17 +871,28 @@ fn render_context(env: &ContextEnvelope, neighborhood: Option<Neighborhood<'_>>)
         ("Requirements", requirements),
         ("Measures", measures),
     ];
+    let shared = shared_claims(env);
     let mut targets: Vec<EntitySectionItem> = entity_sections
         .iter_mut()
         .map(|(_, rows)| rows)
         .chain([&mut invariants, &mut rationale_items, &mut tradeoffs])
-        .flat_map(|rows| rows.extract_if(.., |item| item.is_root))
+        .flat_map(|rows| rows.extract_if(.., |item| item.is_root || shared.contains(&item.key)))
         .collect();
+    targets.sort_by_key(|row| row.is_root);
+    for row in targets.iter_mut().filter(|row| !row.is_root) {
+        row.headline = format!("Shared {} {}", kind_label(row.key.kind), row.headline);
+    }
+    let follow_up = targets
+        .iter()
+        .filter(|row| !row.is_root)
+        .map(|row| &row.key)
+        .join(" ");
     rationale_items.extend(tradeoffs);
 
     let single_root =
         (is_single_root && targets.len() == 1).then(|| targets.remove(0).into_single_root());
 
+    let compact = neighborhood.is_some();
     let tpl = InspectTemplate {
         neighborhood,
         compile_errors: &env.compile_errors,
@@ -876,7 +911,13 @@ fn render_context(env: &ContextEnvelope, neighborhood: Option<Neighborhood<'_>>)
         rationale_items,
         remaining_gates,
     };
-    super::render_with_newline(tpl)
+    let mut markdown = super::render_with_newline(tpl);
+    if compact && !follow_up.is_empty() {
+        markdown.push_str(&format!(
+            "\nInspect shared claims with `ael inspect --full {follow_up}`.\n"
+        ));
+    }
+    markdown
 }
 
 fn collect_verifiers(env: &ContextEnvelope, root_set: &BTreeSet<&EntityKey>) -> Vec<VerifierView> {

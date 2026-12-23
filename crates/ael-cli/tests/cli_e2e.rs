@@ -6843,3 +6843,292 @@ impl.Bind(ref.component("api")) { code = [impl.glob("src/api/**")] }
         );
     }
 }
+
+fn contract_symbol_repo() -> TestRepo {
+    let repo = TestRepo::non_git();
+    repo.with_kcl_mod("contract_symbols", &[])
+        .write(
+            "src/lib.rs",
+            "pin_project! {\n    pub struct Pin {}\n}\npub fn alpha() {}\npub fn beta() {}\n#[test] fn check_both() {}\n",
+        )
+        .write(
+            "tests/whole.rs",
+            "#[test] fn whole_case() { assert_eq!(1, 1); }\n",
+        )
+        .write(
+            "tests/pinned.rs",
+            "#[test] fn pinned_case() { assert_eq!(1, 1); }\n",
+        )
+        .write(
+            "tests/unpinned.rs",
+            "#[test] fn unpinned_case() { assert_eq!(1, 1); }\n",
+        )
+        .spec(
+            "system.k",
+            &ael_testkit::kcl(
+                r#"
+ael.Component("core") { title = "Core", statement = "Runs core work." }
+ael.Requirement("valid") { title = "Valid", statement = "Inputs stay valid." }
+ael.Invariant("safe") { title = "Safe", statement = "State stays safe.", scope = [ref.component("core")] }
+ael.Decision("guard") { title = "Guard", statement = "Guard every entry.", rationale = "Safety.", affects = [ref.component("core")] }
+ael.Decision("validate") { title = "Validate", statement = "Validate on entry.", rationale = "Safety.", affects = [ref.requirement("valid")] }
+ael.Operation(ref.component("core"), "alpha") {
+    title = "Alpha"
+    statement = "First operation."
+    satisfies = [ref.requirement("valid")]
+    preserves = [ref.invariant("safe")]
+}
+ael.Operation(ref.component("core"), "beta") {
+    title = "Beta"
+    statement = "Second operation."
+    satisfies = [ref.requirement("valid")]
+    preserves = [ref.invariant("safe")]
+}
+impl.Bind(ref.component("core")) { code = [impl.glob("src/**")] }
+impl.Bind(ref.requirement("valid")) {
+    verifiers = [impl.symbol("check_both", file = "src/lib.rs")]
+    gaps = [impl.Gap { reason = "Empty inputs are untested." }]
+}
+impl.Bind(ref.component("core").operation("alpha")) { code = [impl.symbol("alpha", file = "src/lib.rs")] }
+impl.Bind(ref.component("core").operation("beta")) { code = [impl.symbol("beta", file = "src/lib.rs")] }
+ael.Invariant("whole") { title = "Whole", statement = "Whole file is checked.", scope = [ref.component("core")] }
+ael.Invariant("pinned") { title = "Pinned", statement = "Pinned symbol is checked.", scope = [ref.component("core")] }
+impl.Bind(ref.invariant("whole")) { verifiers = [impl.file("tests/whole.rs")] }
+impl.Bind(ref.invariant("pinned")) { verifiers = [impl.symbol("pinned_case", file = "tests/pinned.rs")] }
+"#,
+            ),
+        );
+    repo
+}
+
+#[test]
+fn contract_targets_symbols_and_falls_back_for_unindexed_macro_symbols() {
+    let repo = contract_symbol_repo();
+    let root = repo.root();
+
+    let batch: Value = serde_json::from_str(&ael_stdout(
+        root,
+        &["contract", "--json", "src/lib.rs#alpha", "--symbol", "beta"],
+    ))
+    .unwrap();
+    let items = batch["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{batch}");
+    for (item, (name, statement)) in items
+        .iter()
+        .zip([("alpha", "First operation."), ("beta", "Second operation.")])
+    {
+        let contract = &item["contract"];
+        assert_eq!(
+            contract["canonical"],
+            format!("src/lib.rs#crate::{name}"),
+            "{contract}"
+        );
+        assert_eq!(
+            contract["target_symbol"]["symbol"],
+            format!("crate::{name}"),
+            "{contract}"
+        );
+        assert_eq!(
+            contract["target_symbol"]["file"], "src/lib.rs",
+            "{contract}"
+        );
+        assert_eq!(contract["operations"].as_object().unwrap().len(), 1);
+        assert!(
+            contract["operations"]
+                .as_object()
+                .unwrap()
+                .contains_key(&format!("operation.core::{name}"))
+        );
+        assert_eq_statement(
+            &contract["operations"][format!("operation.core::{name}")]["statement"],
+            statement,
+        );
+        assert_eq!(contract["requirements"][0]["entity"], "requirement.valid");
+        assert_eq!(contract["verifiers"][0]["target"], "src/lib.rs#check_both");
+        assert_eq!(
+            contract["unverified_gaps"][0]["reason"],
+            "Empty inputs are untested."
+        );
+    }
+
+    let fallback = ael_stdout(root, &["contract", "src/lib.rs#pin_project!"]);
+    assert!(
+        fallback.starts_with(
+            "# Edit contract: src/lib.rs\n\n> Symbol `pin_project!` not indexed in `src/lib.rs` (may be macro-generated or private); showing file contract.\n"
+        ),
+        "{fallback}"
+    );
+    assert!(!fallback.contains("## Target symbol"), "{fallback}");
+
+    for args in [
+        vec!["contract", "src/lib.rs#MacroGenerated"],
+        vec!["contract", "--symbol", "MacroGenerated"],
+        vec!["contract", "src/missing.rs#MacroGenerated"],
+    ] {
+        let out = run_ael(root, &args);
+        let expected = if args.contains(&"src/lib.rs#MacroGenerated") {
+            0
+        } else {
+            2
+        };
+        assert_eq!(out.status.code(), Some(expected), "{args:?} {out:?}");
+    }
+    let missing = run_ael(root, &["contract", "--symbol", "MacroGenerated"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("no symbol matches `MacroGenerated`"),
+        "{missing:?}"
+    );
+}
+
+fn assert_eq_statement(actual: &Value, expected: &str) {
+    assert_eq!(actual.as_str(), Some(expected), "{actual}");
+}
+
+#[test]
+fn test_contracts_lead_with_protection_banner_and_drop_sibling_test_dump() {
+    let repo = contract_symbol_repo();
+    let root = repo.root();
+
+    let whole = ael_stdout(root, &["contract", "tests/whole.rs"]);
+    assert!(
+        whole.contains(
+            "> Test file protection: whole-file verifier (protected by 1 claim: invariant.whole) — do not edit; add new tests in a separate file."
+        ),
+        "{whole}"
+    );
+    let pinned = ael_stdout(root, &["contract", "tests/pinned.rs"]);
+    assert!(
+        pinned.contains(
+            "> Test file protection: symbol-pinned only (safe to append new tests; keep pinned symbols intact: pinned_case)."
+        ),
+        "{pinned}"
+    );
+    let unpinned = ael_stdout(root, &["contract", "tests/unpinned.rs"]);
+    assert!(
+        unpinned.contains("> Test file protection: unpinned (safe to edit or append tests)."),
+        "{unpinned}"
+    );
+    for text in [&whole, &pinned, &unpinned] {
+        assert!(!text.contains("co-located, not bound:"), "{text}");
+        let banner = text.find("> Test file protection:").unwrap();
+        let header = text.find("# Edit contract:").unwrap();
+        assert!(
+            banner > header && banner < text.find("## This file").unwrap(),
+            "{text}"
+        );
+    }
+    let production = ael_stdout(root, &["contract", "src/lib.rs"]);
+    assert!(
+        production.contains(
+            "> Test file protection: symbol-pinned only (safe to append new tests; keep pinned symbols intact: check_both)."
+        ),
+        "{production}"
+    );
+
+    let full = ael_stdout(root, &["contract", "--full", "tests/whole.rs"]);
+    assert!(full.contains("co-located, not bound:"), "{full}");
+}
+
+#[test]
+fn batched_contracts_share_governing_evidence_and_compact_defaults() {
+    let repo = contract_symbol_repo();
+    let root = repo.root();
+    let args = ["contract", "src/lib.rs#alpha", "src/lib.rs#beta"];
+    let text = ael_stdout(root, &args);
+    for fact in [
+        "Inputs stay valid.",
+        "State stays safe.",
+        "Guard every entry.",
+        "Empty inputs are untested.",
+    ] {
+        assert_eq!(text.matches(fact).count(), 1, "{text}");
+    }
+    assert_eq!(text.matches("check_both").count(), 3, "{text}");
+    assert!(
+        text.find("Inputs stay valid.").unwrap() < text.find("# Edit contract").unwrap(),
+        "{text}"
+    );
+    assert!(
+        text.contains("ael inspect --full ")
+            && text.contains("operation.core::alpha operation.core::beta"),
+        "{text}"
+    );
+    let full = ael_stdout(
+        root,
+        &["contract", "--full", "src/lib.rs#alpha", "src/lib.rs#beta"],
+    );
+    let rule = full
+        .lines()
+        .find(|line| line.contains("Inputs stay valid."))
+        .unwrap();
+    assert!(
+        rule.contains("operation.core::alpha") && rule.contains("operation.core::beta"),
+        "{rule}"
+    );
+    assert_eq!(full.matches("Inputs stay valid.").count(), 1);
+
+    let single = ael_stdout(root, &["contract", "src/lib.rs#alpha"]);
+    assert!(single.contains("Inputs stay valid.") && !single.contains("Second operation."));
+}
+
+#[test]
+fn inspect_resolves_file_symbol_targets_and_promotes_shared_claims() {
+    let repo = contract_symbol_repo();
+    let root = repo.root();
+
+    let symbol = ael_stdout(root, &["inspect", "src/lib.rs#alpha"]);
+    assert!(
+        symbol.contains("First operation.") && symbol.contains("operation.core::alpha"),
+        "{symbol}"
+    );
+    let symbol_full = ael_stdout(root, &["inspect", "--full", "src/lib.rs#alpha"]);
+    assert!(symbol_full.contains("Inputs stay valid."), "{symbol_full}");
+    let bare = ael_stdout(root, &["inspect", "beta"]);
+    assert!(
+        bare.contains("Second operation.") && bare.contains("operation.core::beta"),
+        "{bare}"
+    );
+
+    for mode in [vec![], vec!["--full"]] {
+        let args = [
+            vec!["inspect", "operation.core::alpha", "operation.core::beta"],
+            mode.clone(),
+        ]
+        .concat();
+        let text = ael_stdout(root, &args);
+        for fact in ["Inputs stay valid.", "State stays safe."] {
+            assert_eq!(text.matches(fact).count(), 1, "{text}");
+            assert!(
+                text.find(fact).unwrap() < text.find("First operation.").unwrap(),
+                "{text}"
+            );
+        }
+        assert!(text.contains("Invariant `invariant.safe`"), "{text}");
+        assert_eq!(
+            text.contains("Inspect shared claims with"),
+            !mode.contains(&"--full"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn contract_and_inspect_symbol_targets_match_over_the_uds_daemon() {
+    let repo = contract_symbol_repo();
+    let root = repo.root();
+    let contract_args = ["contract", "--json", "src/lib.rs#alpha", "--symbol", "beta"];
+    let local_contract = ael_stdout(root, &contract_args);
+    let daemon_contract = ael_daemon_stdout(root, &contract_args);
+    assert_eq!(daemon_contract, local_contract);
+    let status: Value =
+        serde_json::from_str(&ael_daemon_stdout(root, &["serve", "--status", "--json"])).unwrap();
+    assert_eq!(status["running"], true, "expected live daemon: {status}");
+
+    let inspect_args = ["inspect", "src/lib.rs#alpha"];
+    assert_eq!(
+        ael_daemon_stdout(root, &inspect_args),
+        ael_stdout(root, &inspect_args)
+    );
+    let _ = ael_daemon(root).args(["serve", "--stop"]).output();
+}

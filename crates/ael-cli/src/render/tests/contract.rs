@@ -4,7 +4,9 @@ use ael_engine::{
 };
 use ael_model::views::{FileKind, ItemError, ItemErrorCode};
 use ael_testkit::{
-    TestRepo, kcl,
+    TestRepo,
+    contract::protection_repo,
+    kcl,
     middleware::{AUTH, HMAC, middleware_repo, scope_repo},
 };
 
@@ -178,5 +180,61 @@ fn middleware_contract_batches_history_prospective_files_and_partial_warnings() 
         partial.starts_with(
             "> Warning: partial spec compilation; rules from unhealthy directories may be missing."
         ) && partial.contains("component.auth_middleware")
+    );
+}
+
+fn contract_markdown(engine: &mut Engine, target: &str) -> String {
+    let batch = engine.edit_contracts(&[target.to_owned()]).unwrap();
+    render::contract(&batch, false)
+}
+
+#[test]
+fn contract_markdown_renders_all_test_protection_banners() {
+    let repo = protection_repo();
+    let mut eng = engine(&repo);
+
+    let whole = contract_markdown(&mut eng, "tests/whole.rs");
+    assert!(
+        whole.contains(
+            "> Test file protection: whole-file verifier (protected by 4 claims: invariant.whole_a, invariant.whole_b, invariant.whole_c, +1 more) — do not edit; add new tests in a separate file."
+        ),
+        "{whole}"
+    );
+
+    let pinned = contract_markdown(&mut eng, "tests/pinned.rs");
+    assert!(
+        pinned.contains(
+            "> Test file protection: symbol-pinned only (safe to append new tests; keep pinned symbols intact: pinned_one, pinned_two)."
+        ),
+        "{pinned}"
+    );
+
+    let unpinned = contract_markdown(&mut eng, "tests/unpinned.rs");
+    assert!(
+        unpinned.contains("> Test file protection: unpinned (safe to edit or append tests)."),
+        "{unpinned}"
+    );
+
+    let production = contract_markdown(&mut eng, "src/lib.rs");
+    assert!(!production.contains("Test file protection"), "{production}");
+}
+
+#[test]
+fn contract_markdown_renders_file_fallback_note_under_header() {
+    let repo = protection_repo();
+    let mut eng = engine(&repo);
+    let batch = eng
+        .edit_contracts_with_symbols(&["src/lib.rs#MacroGenerated".to_owned()], &[])
+        .unwrap();
+    let [EditContractItem::Ok { contract, .. }] = batch.items.as_slice() else {
+        panic!("expected file-level fallback, got {:?}", batch.items);
+    };
+    assert!(contract.target_symbol.is_none());
+    let markdown = render::contract(&batch, false);
+    assert!(
+        markdown.starts_with(
+            "# Edit contract: src/lib.rs\n\n> Symbol `MacroGenerated` not indexed in `src/lib.rs` (may be macro-generated or private); showing file contract.\n"
+        ),
+        "{markdown}"
     );
 }

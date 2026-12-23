@@ -1331,6 +1331,15 @@ impl SymbolIndex {
         self.spans.file(path)
     }
 
+    /// All indexed spans (production and inline tests) for an enabled non-irrelevant file.
+    pub fn file_all_spans(&self, path: &str) -> &[SymbolSpan] {
+        let norm = normalize_repo_path(path);
+        self.sources
+            .get(norm.as_ref())
+            .filter(|source| source.role != Role::Irrelevant)
+            .map_or(&[], |source| source.lowered.spans.as_ref())
+    }
+
     /// Production imports declared in a production file. Per-symbol `Role::Test` imports
     /// (for example Rust `#[cfg(test)]` imports) remain visible in [`Self::file`] but are
     /// excluded from production dependency checks.

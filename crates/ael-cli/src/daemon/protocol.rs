@@ -4,9 +4,9 @@ use std::{fmt, path::PathBuf};
 
 use ael_engine::schema::RenderedContext;
 use ael_engine::{
-    CheckOptions, CheckReport, ContextOptions, ContextScope, DiffReport, DiffTarget,
-    EditContractBatch, Engine, EngineResult, GitRev, HistoryBatch, MapReport, PinReport, RepoScan,
-    ScanOptions, ShowQuery, ShowReport, SnippetOptions, VetOptions, VetReport,
+    CheckOptions, CheckReport, ContextScope, DiffReport, DiffTarget, EditContractBatch, Engine,
+    EngineResult, GitRev, HistoryBatch, MapReport, PinReport, RepoScan, ScanOptions, ShowQuery,
+    ShowReport, SnippetOptions, VetOptions, VetReport,
 };
 use ael_model::EntityKind;
 use clap::Args;
@@ -185,6 +185,8 @@ impl CliRpc for CliShowRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CliContractsRequest {
     pub(crate) paths: Vec<String>,
+    #[serde(default)]
+    pub(crate) symbols: Vec<String>,
 }
 
 impl CliRpc for CliContractsRequest {
@@ -192,7 +194,7 @@ impl CliRpc for CliContractsRequest {
     type Response = EditContractBatch;
 
     fn evaluate(&self, engine: &mut Engine) -> EngineResult<EditContractBatch> {
-        engine.edit_contracts(&self.paths)
+        engine.edit_contracts_with_symbols(&self.paths, &self.symbols)
     }
 }
 
@@ -229,11 +231,11 @@ impl CliRpc for CliContextRequest {
 
     /// Render here, where the engine ran: the envelope's rendering inputs do not serialize.
     fn evaluate(&self, engine: &mut Engine) -> EngineResult<RenderedContext> {
-        let opts = ContextOptions {
-            snippets: self.snippets.then(SnippetOptions::default),
-            scope: self.scope,
-        };
-        let envelope = engine.context(&self.targets, &opts)?;
+        let envelope = engine.context_for_display(
+            &self.targets,
+            self.snippets.then(SnippetOptions::default),
+            (!self.compact).then_some(self.scope),
+        )?;
         Ok(RenderedContext {
             markdown: if self.compact {
                 crate::render::compact_context(&envelope)
