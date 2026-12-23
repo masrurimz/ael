@@ -131,6 +131,7 @@ impl WorkspaceContext {
 
         let mut accepted_terms = Vec::with_capacity(terms.len());
         let mut seen_titles: BTreeMap<String, String> = BTreeMap::new();
+        let mut accepted_titles: BTreeSet<String> = BTreeSet::new();
 
         for mut term in terms {
             term.title = one_line(&term.title);
@@ -183,12 +184,15 @@ impl WorkspaceContext {
                         )
                         .with_loc(term.loc.clone()),
                     );
-                    continue;
+                } else {
+                    seen_titles.insert(
+                        title_key.clone(),
+                        format_origin(term.loc.as_ref(), &term.title),
+                    );
                 }
-                seen_titles.insert(title_key, format_origin(term.loc.as_ref(), &term.title));
             }
 
-            if valid {
+            if valid && (title_key.is_empty() || accepted_titles.insert(title_key)) {
                 accepted_terms.push(term);
             }
         }

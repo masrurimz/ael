@@ -133,6 +133,7 @@ pub(crate) fn run(
     let mut corpus = inspect_corpus(&root);
     let pin = pin_check(&root, corpus.as_mut().ok().map(|(engine, _)| engine));
     let corpus = match corpus {
+        Ok((_, 0)) => Check::ok(Id::Corpus, "context compiled (0 entities)"),
         Ok((_, entities)) => {
             let noun = if entities == 1 { "entity" } else { "entities" };
             Check::ok(Id::Corpus, format!("{entities} {noun} compiled"))
@@ -324,7 +325,7 @@ fn inspect_corpus(root: &Path) -> std::result::Result<(Engine, usize), Check> {
     if let Some(error) = workspace.compile_error_messages().first() {
         return Err(compile_failure(format!("compile failed ({error})")));
     }
-    if map.total_entities == 0 {
+    if !workspace.has_declarations() {
         return Err(author(
             "Spec compiled with 0 entities. Define the first entity in .ael/.",
         ));

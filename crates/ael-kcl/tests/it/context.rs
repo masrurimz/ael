@@ -180,6 +180,98 @@ ael.Term {
 }
 
 #[test]
+fn invalid_term_in_earlier_file_does_not_suppress_valid_duplicate_in_later_file() {
+    let repo = TestRepo::non_git();
+    repo.with_kcl_mod("partial_dup_term", &[])
+        .spec(
+            "a.k",
+            r#"import ael
+
+ael.Term {
+    title = "Route"
+    statement = "Self-conflicting definition in earlier file."
+    avoid = ["Route"]
+}
+"#,
+        )
+        .spec(
+            "b.k",
+            r#"import ael
+
+ael.Term {
+    title = "Route"
+    statement = "Ordered matcher chain paired with a handler."
+    avoid = ["endpoint"]
+}
+"#,
+        )
+        .spec(
+            "c.k",
+            r#"import ael
+
+ael.Term {
+    title = "route"
+    statement = "Later duplicate should not replace first valid term."
+}
+"#,
+        );
+
+    let ws = load_workspace(repo.root()).expect("workspace compiles with diagnostics");
+    let errs: Vec<&ael_model::Diagnostic> = ws
+        .graph
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error && d.rule == Rule::SpecSchema)
+        .collect();
+
+    assert!(
+        errs.iter().any(|d| {
+            d.message.contains("own canonical title")
+                && d.loc
+                    .as_ref()
+                    .is_some_and(|l| l.file == Path::new(".ael/a.k") && l.line == 3)
+        }),
+        "expected self-conflict diagnostic at .ael/a.k:3: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|d| {
+            d.message.contains("duplicate ael.Term")
+                && d.message.contains(".ael/a.k:3")
+                && d.loc
+                    .as_ref()
+                    .is_some_and(|l| l.file == Path::new(".ael/b.k") && l.line == 3)
+        }),
+        "expected duplicate diagnostic at .ael/b.k:3 citing .ael/a.k:3: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|d| {
+            d.message.contains("duplicate ael.Term")
+                && d.message.contains(".ael/a.k:3")
+                && d.loc
+                    .as_ref()
+                    .is_some_and(|l| l.file == Path::new(".ael/c.k") && l.line == 3)
+        }),
+        "expected duplicate diagnostic at .ael/c.k:3 citing .ael/a.k:3: {errs:?}"
+    );
+
+    assert_eq!(
+        ws.context.terms.len(),
+        1,
+        "first valid declaration (.ael/b.k) should surface in partial output: {:?}",
+        ws.context.terms
+    );
+    let term = &ws.context.terms[0];
+    assert_eq!(term.title, "Route");
+    assert_eq!(
+        term.statement,
+        "Ordered matcher chain paired with a handler."
+    );
+    assert_eq!(term.avoid, ["endpoint"]);
+    assert_eq!(term.loc.as_ref().unwrap().file, Path::new(".ael/b.k"));
+    assert_eq!(term.loc.as_ref().unwrap().line, 3);
+}
+
+#[test]
 fn malformed_blank_context_fields_fail_schema_checks() {
     for (name, snippet) in [
         (

@@ -1,9 +1,12 @@
 //! End-to-end CLI, hook, daemon parity, and schema validation tests for Workspace Context
 //! (`ael.System` and `ael.Term`).
 
-use std::io::Write;
-use std::path::Path;
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use ael_testkit::TestRepo;
 use serde_json::{Value, json};
@@ -337,6 +340,129 @@ ael.Term {
     assert!(pi_msg.contains("Reverse routing"), "{pi_msg}");
 }
 
+struct DaemonStopGuard {
+    root: PathBuf,
+}
+
+impl Drop for DaemonStopGuard {
+    fn drop(&mut self) {
+        let _ = run_ael(&self.root, &["serve", "--stop"], false);
+    }
+}
+
+#[cfg(unix)]
+fn uds_post_json(socket_path: &str, path: &str, body: &Value) -> Value {
+    let payload = serde_json::to_string(body).expect("serialize rpc body");
+    let mut stream = UnixStream::connect(socket_path).expect("connect daemon UDS");
+    let timeout = Some(Duration::from_secs(5));
+    stream.set_read_timeout(timeout).unwrap();
+    stream.set_write_timeout(timeout).unwrap();
+    write!(
+        stream,
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    )
+    .expect("write UDS request");
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).expect("read UDS response");
+    let (head, resp_body) = raw
+        .split_once("\r\n\r\n")
+        .unwrap_or_else(|| panic!("malformed HTTP response over UDS: {raw}"));
+    assert!(
+        head.starts_with("HTTP/1.1 200 OK"),
+        "expected 200 OK from {path}, got:\n{raw}"
+    );
+    serde_json::from_str(resp_body)
+        .unwrap_or_else(|err| panic!("invalid JSON from {path}: {err}\n{resp_body}"))
+}
+
+#[test]
+fn doctor_accepts_greenfield_context_specs_runs_spec_changes_and_rejects_empty_spec() {
+    fn check_by_id<'a>(report: &'a Value, id: &str) -> Option<&'a Value> {
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+    }
+
+    // 1. System-only greenfield workspace: doctor passes and checks uncommitted spec changes.
+    let sys_repo = TestRepo::new();
+    sys_repo.with_kcl_mod("sys_doc", &[]).spec(
+        "system.k",
+        r#"import ael
+ael.System {
+    title = "Gorilla Mux"
+    statement = "HTTP request router and URL matcher."
+}
+"#,
+    );
+    let sys_out = run_ael(sys_repo.root(), &["doctor", "--json"], true);
+    assert_eq!(
+        sys_out.status.code(),
+        Some(0),
+        "doctor should accept System-only spec:\n{}\n{}",
+        stdout(&sys_out),
+        stderr(&sys_out)
+    );
+    let sys_report: Value = serde_json::from_str(&stdout(&sys_out)).unwrap();
+    assert_eq!(sys_report["ok"], true);
+    assert_eq!(check_by_id(&sys_report, "corpus").unwrap()["status"], "ok");
+    let sys_changes = check_by_id(&sys_report, "spec_changes")
+        .expect("doctor must run spec_changes check when Context spec is ready");
+    assert_eq!(sys_changes["status"], "warn");
+
+    // 2. Term-only greenfield workspace: doctor passes and checks uncommitted spec changes.
+    let term_repo = TestRepo::new();
+    term_repo.with_kcl_mod("term_doc", &[]).spec(
+        "terms.k",
+        r#"import ael
+ael.Term {
+    title = "Reverse routing"
+    statement = "Building a concrete URL path from a named route."
+}
+"#,
+    );
+    let term_out = run_ael(term_repo.root(), &["doctor", "--json"], true);
+    assert_eq!(
+        term_out.status.code(),
+        Some(0),
+        "doctor should accept Term-only spec:\n{}\n{}",
+        stdout(&term_out),
+        stderr(&term_out)
+    );
+    let term_report: Value = serde_json::from_str(&stdout(&term_out)).unwrap();
+    assert_eq!(term_report["ok"], true);
+    assert_eq!(check_by_id(&term_report, "corpus").unwrap()["status"], "ok");
+    assert!(
+        check_by_id(&term_report, "spec_changes").is_some(),
+        "doctor must run spec_changes check on Term-only spec: {term_report}"
+    );
+
+    // 3. Genuinely empty `.ael/` file (no entities and no Context): doctor still fails corpus.
+    let empty_repo = TestRepo::new();
+    empty_repo
+        .with_kcl_mod("empty_doc", &[])
+        .spec("empty.k", "# comment only, no declarations\n");
+    let empty_out = run_ael(empty_repo.root(), &["doctor", "--json"], true);
+    assert_eq!(
+        empty_out.status.code(),
+        Some(1),
+        "doctor must still fail genuinely empty spec:\n{}",
+        stdout(&empty_out)
+    );
+    let empty_report: Value = serde_json::from_str(&stdout(&empty_out)).unwrap();
+    assert_eq!(empty_report["ok"], false);
+    assert_eq!(
+        check_by_id(&empty_report, "corpus").unwrap()["status"],
+        "fail"
+    );
+    assert!(
+        check_by_id(&empty_report, "spec_changes").is_none(),
+        "spec_changes should stay skipped when corpus failed"
+    );
+}
+
 #[test]
 fn cold_and_daemon_modes_produce_identical_context_map_and_duplicate_diagnostics() {
     let mut repo = TestRepo::new();
@@ -357,28 +483,149 @@ ael.Term {
 "#,
     );
     repo.commit("commit context");
+    let _guard = DaemonStopGuard {
+        root: repo.root().to_path_buf(),
+    };
 
-    let cold_map = stdout(&run_ael(repo.root(), &["map", "--json"], true));
-    let cold_md = stdout(&run_ael(repo.root(), &["map"], true));
-    let cold_check = run_ael(repo.root(), &["check", "--json"], true);
-
-    let daemon_map = stdout(&run_ael(repo.root(), &["map", "--json"], false));
-    let daemon_md = stdout(&run_ael(repo.root(), &["map"], false));
-    let daemon_check = run_ael(repo.root(), &["check", "--json"], false);
-
-    // Always clean up the worktree daemon before assertions can fail.
-    let _ = run_ael(repo.root(), &["daemon", "stop"], false);
-
-    assert_eq!(cold_map, daemon_map, "map --json parity");
-    assert_eq!(cold_md, daemon_md, "map Markdown parity");
-    assert_eq!(cold_check.status.code(), Some(0));
-    assert_eq!(daemon_check.status.code(), Some(0));
-    let cold_check_json: Value = serde_json::from_str(&stdout(&cold_check)).unwrap();
-    let daemon_check_json: Value = serde_json::from_str(&stdout(&daemon_check)).unwrap();
+    // 1. Warm the daemon and verify it is actually running (not silently falling back to cold).
+    let daemon_map_clean = stdout(&run_ael(repo.root(), &["map", "--json"], false));
+    let status_out = run_ael(repo.root(), &["serve", "--status", "--json"], false);
     assert_eq!(
-        cold_check_json["diagnostics"],
-        daemon_check_json["diagnostics"]
+        status_out.status.code(),
+        Some(0),
+        "daemon must be running after warming:\n{}\n{}",
+        stdout(&status_out),
+        stderr(&status_out)
     );
+    let status: Value = serde_json::from_str(&stdout(&status_out)).unwrap();
+    assert_eq!(status["running"], true, "daemon status: {status}");
+    let socket_path = status["socket"]
+        .as_str()
+        .expect("running daemon reports UDS socket path");
+
+    let cold_map_clean = stdout(&run_ael(repo.root(), &["map", "--json"], true));
+    assert_eq!(cold_map_clean, daemon_map_clean, "clean map --json parity");
+    #[cfg(unix)]
+    {
+        let rpc_map_clean = uds_post_json(socket_path, "/_cli/map", &json!({}));
+        let cold_map_val: Value = serde_json::from_str(&cold_map_clean).unwrap();
+        assert_eq!(
+            rpc_map_clean, cold_map_val,
+            "clean direct UDS /_cli/map parity"
+        );
+    }
+
+    // 2. Introduce duplicate System and duplicate Term after warming the daemon.
+    repo.spec(
+        "dup.k",
+        r#"import ael
+
+ael.System {
+    title = "Conflicting Service"
+    statement = "Duplicate system added after daemon warmed."
+}
+
+ael.Term {
+    title = "checkpoint"
+    statement = "Duplicate term added after daemon warmed."
+}
+"#,
+    );
+
+    let cold_map_dup_out = run_ael(repo.root(), &["map", "--json"], true);
+    let daemon_map_dup_out = run_ael(repo.root(), &["map", "--json"], false);
+    assert_eq!(cold_map_dup_out.status.code(), Some(0));
+    assert_eq!(daemon_map_dup_out.status.code(), Some(0));
+    let cold_map_dup: Value = serde_json::from_str(&stdout(&cold_map_dup_out)).unwrap();
+    let daemon_map_dup: Value = serde_json::from_str(&stdout(&daemon_map_dup_out)).unwrap();
+    assert_eq!(cold_map_dup["corpus_status"], "partial");
+    assert_eq!(cold_map_dup["system"], "Parity Service");
+    assert_eq!(
+        daemon_map_dup, cold_map_dup,
+        "partial map CLI daemon parity"
+    );
+
+    let check_args = ["check", "--allow-spec-edit", "--json"];
+    let cold_check_dup = run_ael(repo.root(), &check_args, true);
+    let daemon_check_dup = run_ael(repo.root(), &check_args, false);
+    assert_eq!(cold_check_dup.status.code(), Some(1));
+    assert_eq!(daemon_check_dup.status.code(), Some(1));
+    let cold_check_val: Value = serde_json::from_str(&stdout(&cold_check_dup)).unwrap();
+    let daemon_check_val: Value = serde_json::from_str(&stdout(&daemon_check_dup)).unwrap();
+    assert_eq!(
+        daemon_check_val["status"], cold_check_val["status"],
+        "check status parity"
+    );
+    assert_eq!(
+        daemon_check_val["diagnostics"], cold_check_val["diagnostics"],
+        "duplicate diagnostics & source locations must match cold execution"
+    );
+    let diags = cold_check_val["diagnostics"].as_array().unwrap();
+    assert!(
+        diags.iter().any(|d| d["rule"] == "spec/schema"
+            && d["loc"]["file"] == ".ael/dup.k"
+            && d["loc"]["line"] == 3
+            && d["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("duplicate ael.System")),
+        "expected duplicate System loc at .ael/dup.k:3: {cold_check_val}"
+    );
+    assert!(
+        diags.iter().any(|d| d["rule"] == "spec/schema"
+            && d["loc"]["file"] == ".ael/dup.k"
+            && d["loc"]["line"] == 8
+            && d["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("duplicate ael.Term")),
+        "expected duplicate Term loc at .ael/dup.k:8: {cold_check_val}"
+    );
+
+    // 3. Verify direct daemon UDS RPC matches cold execution on partial map & duplicate check.
+    #[cfg(unix)]
+    {
+        let rpc_map_dup = uds_post_json(socket_path, "/_cli/map", &json!({}));
+        assert_eq!(
+            rpc_map_dup, cold_map_dup,
+            "partial direct UDS /_cli/map parity"
+        );
+
+        let rpc_check_dup = uds_post_json(
+            socket_path,
+            "/_cli/check",
+            &json!({ "strict": false, "allow_spec_edit": true }),
+        );
+        assert_eq!(
+            rpc_check_dup["status"], cold_check_val["status"],
+            "direct UDS /_cli/check status parity"
+        );
+        assert_eq!(
+            rpc_check_dup["diagnostics"], cold_check_val["diagnostics"],
+            "direct UDS /_cli/check diagnostics and locations parity"
+        );
+    }
+
+    // 4. Verify daemon stayed alive throughout and stops cleanly via `serve --stop`.
+    let still_running: Value = serde_json::from_str(&stdout(&run_ael(
+        repo.root(),
+        &["serve", "--status", "--json"],
+        false,
+    )))
+    .unwrap();
+    assert_eq!(still_running["running"], true);
+
+    let stop = run_ael(repo.root(), &["serve", "--stop"], false);
+    assert_eq!(
+        stop.status.code(),
+        Some(0),
+        "serve --stop failed: {}",
+        stderr(&stop)
+    );
+    let stopped = run_ael(repo.root(), &["serve", "--status", "--json"], false);
+    assert_eq!(stopped.status.code(), Some(1));
+    let stopped_val: Value = serde_json::from_str(&stdout(&stopped)).unwrap();
+    assert_eq!(stopped_val["running"], false);
 }
 
 #[test]

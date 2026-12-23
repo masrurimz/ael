@@ -110,3 +110,24 @@ it('parses MapReport payloads with and without Context and highlights anonymous 
   expect(meta[1]?.blockStart).toBe(false);
   expect(meta[4]?.blockStart).toBe(true);
 });
+
+it('renders a partial-spec warning alongside surviving context when compilation is partial', () => {
+  const ctx: WorkspaceContext = {
+    system: {
+      title: 'Primary System',
+      statement: 'Surviving system declaration from a partial compile.',
+    },
+  };
+  const completeHtml = renderToStaticMarkup(
+    createElement(ContextView, { context: ctx, partial: false }),
+  );
+  expect(completeHtml).not.toContain('data-testid="partial-spec-warning"');
+
+  const partialHtml = renderToStaticMarkup(
+    createElement(ContextView, { context: ctx, partial: true }),
+  );
+  expect(partialHtml).toContain('data-testid="partial-spec-warning"');
+  expect(partialHtml).toContain('role="status"');
+  expect(partialHtml).toContain('Spec incomplete');
+  expect(partialHtml).toContain('Primary System');
+});
