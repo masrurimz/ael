@@ -223,5 +223,5 @@ fn language_boundaries_and_pack_crate_isolation() {
             }
         }
     }
-    assert_eq!(seen_packs, 11, "expected 11 ael-lang-* pack crates");
+    assert_eq!(seen_packs, 12, "expected 12 ael-lang-* pack crates");
 }

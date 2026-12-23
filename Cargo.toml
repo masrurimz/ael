@@ -8,6 +8,7 @@ members = [
     "crates/ael-lang-c",
     "crates/ael-lang-csharp",
     "crates/ael-lang-gdscript",
+    "crates/ael-lang-blood",
     "crates/ael-lang-cuda",
     "crates/ael-lang-go",
     "crates/ael-lang-java",
@@ -37,6 +38,7 @@ ael-project-npm = { path = "crates/ael-project-npm" }
 ael-lang-c = { path = "crates/ael-lang-c" }
 ael-lang-csharp = { path = "crates/ael-lang-csharp" }
 ael-lang-gdscript = { path = "crates/ael-lang-gdscript" }
+ael-lang-blood = { path = "crates/ael-lang-blood" }
 ael-lang-cuda = { path = "crates/ael-lang-cuda" }
 ael-lang-go = { path = "crates/ael-lang-go" }
 ael-lang-java = { path = "crates/ael-lang-java" }
@@ -56,6 +58,7 @@ axum = "0.8"
 blake3 = "1.8"
 cargo_toml = "=1.0.1"
 cap-fs-ext = "4"
+cc = "1"
 cap-std = "4.0.3"
 camino = { version = "1", features = ["serde1"] }
 clap = { version = "4", features = ["derive"] }
@@ -109,6 +112,7 @@ tree-sitter-c-sharp = "0.24"
 tree-sitter-gdscript = "6.1"
 tree-sitter-cuda = "0.21.2"
 tree-sitter-go = "0.25"
+tree-sitter-language = "0.1"
 tree-sitter-java = "0.23.5"
 tree-sitter-luau = "1.2"
 tree-sitter-python = "0.25"

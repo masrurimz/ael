@@ -8,6 +8,7 @@ description = "Built-in language pack registration"
 
 [features]
 default = [
+    "lang-blood",
     "lang-c",
     "lang-csharp",
     "lang-gdscript",
@@ -20,6 +21,7 @@ default = [
     "lang-solidity",
     "lang-typescript",
 ]
+lang-blood = ["dep:ael-lang-blood"]
 lang-c = ["dep:ael-lang-c"]
 lang-csharp = ["dep:ael-lang-csharp"]
 lang-gdscript = ["dep:ael-lang-gdscript"]
@@ -34,6 +36,7 @@ lang-typescript = ["dep:ael-lang-typescript"]
 
 [dependencies]
 ael-ast.workspace = true
+ael-lang-blood = { workspace = true, optional = true }
 ael-lang-c = { workspace = true, optional = true }
 ael-lang-csharp = { workspace = true, optional = true }
 ael-lang-gdscript = { workspace = true, optional = true }

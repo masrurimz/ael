@@ -137,6 +137,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ael-lang-blood"
+version = "0.3.0"
+dependencies = [
+ "ael-ast",
+ "ael-testkit",
+ "cc",
+ "rstest",
+ "tree-sitter",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "ael-lang-c"
 version = "0.3.0"
 dependencies = [
@@ -279,6 +291,7 @@ name = "ael-langs"
 version = "0.3.0"
 dependencies = [
  "ael-ast",
+ "ael-lang-blood",
  "ael-lang-c",
  "ael-lang-csharp",
  "ael-lang-cuda",

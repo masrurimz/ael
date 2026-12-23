@@ -6,6 +6,8 @@ pub fn register_builtins(b: &mut ael_ast::RegistryBuilder) {
     let _ = b;
     #[cfg(feature = "lang-rust")]
     ael_lang_rust::register(b);
+    #[cfg(feature = "lang-blood")]
+    ael_lang_blood::register(b);
     #[cfg(feature = "lang-c")]
     ael_lang_c::register(b);
     #[cfg(feature = "lang-typescript")]
