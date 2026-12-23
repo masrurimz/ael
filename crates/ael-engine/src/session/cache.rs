@@ -1,9 +1,10 @@
 //! Split spec, source, and OID-keyed Git revision caches with BLAKE3 fingerprinting.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use ael_ast::{
     IgnoreFilter, IndexConfig, LoweringCache, RepoPath, SourceEntry, SourceSet, SymbolIndex,
@@ -17,10 +18,58 @@ use crate::error::{EngineError, EngineResult};
 use crate::features::build_head_index_config;
 use crate::git::{
     GitRepo, GitRev, SourceSnapshot, WorktreeChanged, WorktreeSource, retry_worktree,
+    worktree_changed,
 };
-use crate::spec_fs::PINS_FILENAME;
+use crate::session::reports::CheckReport;
+use crate::spec_fs::{LEGACY_PINS_FILENAME, PINS_FILENAME, SpecDir};
 
 const MAX_CACHED_GIT_ENTRIES: usize = 32;
+const RACY_CLEAN_WINDOW: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStat {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime_sec: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl FileStat {
+    fn from_metadata(meta: &fs::Metadata) -> Option<Self> {
+        if !meta.is_file() {
+            return None;
+        }
+        let modified = meta.modified().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Some(Self {
+                len: meta.len(),
+                modified,
+                ino: meta.ino(),
+                ctime_sec: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {
+                len: meta.len(),
+                modified,
+            })
+        }
+    }
+}
+
+fn path_stat(root: &Path, path: &str) -> Option<FileStat> {
+    fs::symlink_metadata(root.join(path))
+        .ok()
+        .and_then(|meta| FileStat::from_metadata(&meta))
+}
 
 /// Deterministic BLAKE3 fingerprint of a set of filesystem entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +134,11 @@ pub(super) struct SourceInputs {
     source: WorktreeSource,
     updates: Vec<ael_ast::FileUpdate>,
     removed: Vec<String>,
+    file_stats: BTreeMap<String, FileStat>,
+    captured_at: SystemTime,
+    fast_path_paths: BTreeSet<String>,
+    #[cfg(test)]
+    pub(super) fast_path_hits: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +146,25 @@ struct LiveIndex {
     snapshot: Arc<SourceSnapshot>,
     index: Arc<SymbolIndex>,
     config: IndexConfig,
+    file_stats: BTreeMap<String, FileStat>,
+    captured_at: SystemTime,
+}
+
+fn snapshots_match(
+    old: &SourceSnapshot,
+    new: &SourceSnapshot,
+    fast_path_paths: &BTreeSet<String>,
+) -> bool {
+    old.files == new.files
+        && old.untracked == new.untracked
+        && old.missing_verifiers == new.missing_verifiers
+        && new
+            .bytes
+            .iter()
+            .all(|(path, bytes)| old.bytes.get(path) == Some(bytes))
+        && old.bytes.iter().all(|(path, bytes)| {
+            new.bytes.get(path) == Some(bytes) || fast_path_paths.contains(path)
+        })
 }
 
 fn roots_differ(
@@ -119,10 +192,19 @@ impl LiveIndex {
         graph: Option<&Graph>,
     ) -> Result<Self> {
         let (index, snapshot) = GitRepo::new(root).index_snapshot(config, cache, graph)?;
+        let mut file_stats = BTreeMap::new();
+        for path in index.input_digests().keys() {
+            if let Some(stat) = path_stat(root, path) {
+                file_stats.insert(path.clone(), stat);
+            }
+        }
+        let captured_at = SystemTime::now();
         Ok(Self {
             snapshot,
             index: Arc::new(index),
             config: config.clone(),
+            file_stats,
+            captured_at,
         })
     }
 
@@ -136,7 +218,34 @@ impl LiveIndex {
             .iter()
             .collect::<BTreeMap<_, _>>();
         let mut updates = Vec::new();
+        let mut file_stats = BTreeMap::new();
+        let mut fast_path_paths = BTreeSet::new();
+        #[cfg(test)]
+        let mut fast_path_hits = 0usize;
         for path in paths {
+            let stat = path_stat(root, &path);
+            let prior = previous.get(&path).copied();
+            let fast_path = prior.is_some()
+                && stat.is_some_and(|current| {
+                    self.file_stats.get(&path) == Some(&current)
+                        && self
+                            .captured_at
+                            .duration_since(current.modified)
+                            .is_ok_and(|age| age >= RACY_CLEAN_WINDOW)
+                })
+                && self.snapshot.bytes.contains_key(&path);
+            if let Some(stat) = stat {
+                file_stats.insert(path.clone(), stat);
+            }
+            if fast_path {
+                previous.remove(&path);
+                fast_path_paths.insert(path);
+                #[cfg(test)]
+                {
+                    fast_path_hits += 1;
+                }
+                continue;
+            }
             let bytes = source.read(&SourceEntry {
                 path: RepoPath::new(&path),
                 content: None,
@@ -151,12 +260,18 @@ impl LiveIndex {
                 updates.push(ael_ast::FileUpdate { path, bytes, mode });
             }
         }
+        let captured_at = SystemTime::now();
         // Discovery has already inspected all tracked candidates. A symlink
         // replacement is absent from both a fresh and a refreshed inventory.
         Ok(SourceInputs {
             source,
             updates,
             removed: previous.into_keys().cloned().collect(),
+            file_stats,
+            captured_at,
+            fast_path_paths,
+            #[cfg(test)]
+            fast_path_hits,
         })
     }
 
@@ -231,6 +346,7 @@ struct LiveState {
     workspace: Option<Arc<CompiledWorkspace>>,
     index: Option<LiveIndex>,
     ownership: Option<Arc<ComponentOwnership>>,
+    generation: u64,
 }
 
 impl LiveState {
@@ -306,6 +422,7 @@ impl LiveState {
                     && live.config.exclude == config.exclude
             }) else {
                 self.index = Some(LiveIndex::new(root, config, lowerings, graph)?);
+                self.generation = self.generation.wrapping_add(1);
                 return Ok((true, true));
             };
             // Discard prefetched inputs computed against an earlier shared index snapshot.
@@ -319,9 +436,41 @@ impl LiveState {
                 Some(inputs) => inputs,
                 None => current.read_source_inputs(root)?,
             };
+            let old_snapshot = Arc::clone(&current.snapshot);
             let changes = current.apply(&inputs, lowerings, config)?;
             mutated = changes.0;
-            current.snapshot = inputs.source.finish(graph, Some(config))?;
+            // A fast-path file skipped `source.read`, so confirm its stat still matches
+            // before accepting the generation (covers prefetch-to-finish races cheaply).
+            for path in &inputs.fast_path_paths {
+                let unchanged = inputs
+                    .file_stats
+                    .get(path)
+                    .is_some_and(|expected| path_stat(root, path).as_ref() == Some(expected));
+                if !unchanged {
+                    return Err(worktree_changed(path.clone()));
+                }
+            }
+            let new_snapshot = inputs.source.finish(graph, Some(config))?;
+            let snapshot_changed =
+                !snapshots_match(&old_snapshot, &new_snapshot, &inputs.fast_path_paths);
+            if snapshot_changed {
+                let mut merged = new_snapshot;
+                let snapshot = Arc::make_mut(&mut merged);
+                for path in &inputs.fast_path_paths {
+                    if let Some(bytes) = old_snapshot.bytes.get(path) {
+                        snapshot
+                            .bytes
+                            .entry(path.clone())
+                            .or_insert_with(|| bytes.clone());
+                    }
+                }
+                current.snapshot = merged;
+            }
+            current.file_stats = inputs.file_stats;
+            current.captured_at = inputs.captured_at;
+            if changes.0 || changes.1 || snapshot_changed {
+                self.generation = self.generation.wrapping_add(1);
+            }
             Ok(changes)
         };
         let (changed, paths_changed) = refresh().inspect_err(|error| {
@@ -359,6 +508,19 @@ impl LiveState {
     }
 }
 
+/// Key identifying one memoized [`CheckReport`] for the live cache generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CheckCacheKey {
+    pub(super) spec_fingerprint: Fingerprint,
+    pub(super) index_generation: u64,
+    pub(super) pins_digest: Option<[u8; 32]>,
+    pub(super) base_oid: Option<String>,
+    pub(super) base_display: String,
+    pub(super) strict: bool,
+    pub(super) allow_spec_edit: bool,
+    pub(super) incremental: bool,
+}
+
 /// Live working-tree caches for the compiled `.ael/` [`Workspace`] and [`SymbolIndex`].
 #[derive(Debug, Clone)]
 pub(crate) struct LiveCache {
@@ -368,6 +530,9 @@ pub(crate) struct LiveCache {
     index: Option<LiveIndex>,
     ownership: Option<Arc<ComponentOwnership>>,
     clean_sources: CleanSources,
+    index_generation: u64,
+    last_check: Option<(CheckCacheKey, CheckReport)>,
+    check_cache_hits: usize,
 }
 
 impl Default for LiveCache {
@@ -385,6 +550,9 @@ impl LiveCache {
             index: None,
             ownership: None,
             clean_sources: CleanSources::default(),
+            index_generation: 0,
+            last_check: None,
+            check_cache_hits: 0,
         }
     }
 
@@ -411,6 +579,7 @@ impl LiveCache {
         self.workspace = state.workspace.clone();
         self.index = state.index.clone();
         self.ownership = state.ownership.clone();
+        self.index_generation = state.generation;
         result
     }
 
@@ -508,12 +677,12 @@ impl LiveCache {
         Ok((ws, &index.index, &index.config.exclude))
     }
 
-    pub(crate) fn ensure_check_inputs(
+    pub(crate) fn ensure_check_loaded(
         &mut self,
         repo_root: &Path,
         ael_dir: &Path,
         sources: Option<Result<SourceInputs>>,
-    ) -> EngineResult<CheckInputs<'_>> {
+    ) -> EngineResult<CheckKeyMeta> {
         let prefetched_for = self.index.as_ref().map(|idx| Arc::clone(&idx.index));
         self.with_state(|state, lowerings| {
             state.refresh_loaded(
@@ -533,18 +702,65 @@ impl LiveCache {
             });
             EngineResult::Ok(())
         })?;
+        let workspace = self.workspace.as_ref().expect("workspace loaded");
+        Ok(CheckKeyMeta {
+            spec_fingerprint: workspace.fingerprint,
+            index_generation: self.index_generation,
+            has_active_changes: !workspace.workspace.active_changes.is_empty(),
+        })
+    }
+
+    pub(super) fn check_inputs(&mut self) -> CheckInputs<'_> {
         let workspace = &self.workspace.as_ref().expect("workspace loaded").workspace;
         let index = self.index.as_ref().expect("index loaded");
         let ownership = self.ownership.as_ref().expect("ownership loaded");
-        Ok(CheckInputs {
+        CheckInputs {
             snapshot: index.snapshot.clone(),
             workspace,
             index: &index.index,
             config: &index.config,
             ownership,
             clean_sources: &mut self.clean_sources,
-        })
+        }
     }
+
+    pub(super) fn cached_check(&mut self, key: &CheckCacheKey) -> Option<CheckReport> {
+        let (cached_key, report) = self.last_check.as_ref()?;
+        if cached_key != key {
+            return None;
+        }
+        self.check_cache_hits += 1;
+        Some(report.clone())
+    }
+
+    pub(super) fn store_check(&mut self, key: CheckCacheKey, report: CheckReport) {
+        self.last_check = Some((key, report));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn check_cache_hits(&self) -> usize {
+        self.check_cache_hits
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CheckKeyMeta {
+    pub(super) spec_fingerprint: Fingerprint,
+    pub(super) index_generation: u64,
+    pub(super) has_active_changes: bool,
+}
+
+/// BLAKE3 digest of `.ael/ael.pins`, `None` when absent, or the outer `None` when unreadable.
+pub(super) fn pins_digest(repo_root: &Path) -> Option<Option<[u8; 32]>> {
+    let spec_dir = SpecDir::new(repo_root);
+    let text = match spec_dir.read_raw(PINS_FILENAME) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            return matches!(spec_dir.read_raw(LEGACY_PINS_FILENAME), Ok(None)).then_some(None);
+        }
+        Err(_) => return None,
+    };
+    Some(Some(*blake3::hash(text.as_bytes()).as_bytes()))
 }
 
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
@@ -664,6 +880,101 @@ mod tests {
                     .select_languages([ael_langs::builtins().language_id("rust").unwrap()].into())
                     .unwrap(),
             )
+    }
+
+    #[test]
+    fn stat_fast_path_skips_unchanged_non_racy_clean_files() {
+        let repo = ael_testkit::TestRepo::non_git();
+        repo.write("src/lib.rs", "pub fn api() {}");
+        let path = repo.root().join("src/lib.rs");
+        let old = SystemTime::now() - Duration::from_secs(10);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let mut live = LiveCache::default();
+        let config = rust_only();
+        live.refresh_index(repo.root(), &config).unwrap();
+        let snapshot_before = live.snapshot();
+        let generation_before = live.index_generation;
+
+        let inputs = live.read_source_inputs(repo.root()).unwrap();
+        assert_eq!(inputs.fast_path_hits, 1);
+        assert!(inputs.updates.is_empty());
+        assert!(inputs.removed.is_empty());
+        assert!(
+            !live
+                .with_state(|s, l| s.refresh_with_inputs(
+                    repo.root(),
+                    &config,
+                    l,
+                    Some(Ok(inputs)),
+                    None
+                ))
+                .unwrap()
+        );
+        let snapshot_after = live.snapshot();
+        assert!(Arc::ptr_eq(&snapshot_before, &snapshot_after));
+        assert_eq!(live.index_generation, generation_before);
+    }
+
+    #[test]
+    fn stat_fast_path_rejects_racy_clean_same_length_edits() {
+        let repo = ael_testkit::TestRepo::non_git();
+        let original = "pub fn api() -> i32 { 1 }\n";
+        let edited = "pub fn api() -> i32 { 2 }\n";
+        assert_eq!(original.len(), edited.len());
+        repo.write("src/lib.rs", original);
+
+        let mut live = LiveCache::default();
+        let config = rust_only();
+        live.refresh_index(repo.root(), &config).unwrap();
+        // A freshly written file is racy-clean: its mtime is within 2s of capture.
+        let fresh = live.read_source_inputs(repo.root()).unwrap();
+        assert_eq!(fresh.fast_path_hits, 0);
+        assert!(fresh.updates.is_empty());
+
+        // A same-length rapid edit is detected immediately.
+        repo.write("src/lib.rs", edited);
+        let edited_inputs = live.read_source_inputs(repo.root()).unwrap();
+        assert_eq!(edited_inputs.fast_path_hits, 0);
+        assert_eq!(edited_inputs.updates.len(), 1);
+        assert_eq!(edited_inputs.updates[0].path, "src/lib.rs");
+        assert_eq!(edited_inputs.updates[0].bytes, edited.as_bytes());
+
+        // Backdate the mtime so the unchanged file can take the fast path.
+        let path = repo.root().join("src/lib.rs");
+        let old = SystemTime::now() - Duration::from_secs(10);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        live.refresh_index(repo.root(), &config).unwrap();
+        let warm = live.read_source_inputs(repo.root()).unwrap();
+        assert_eq!(warm.fast_path_hits, 1);
+
+        #[cfg(unix)]
+        {
+            // Restoring the old mtime still changes ctime (past the coarse fs tick),
+            // so the edit cannot hide.
+            std::thread::sleep(Duration::from_millis(50));
+            repo.write("src/lib.rs", original);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+            let detected = live.read_source_inputs(repo.root()).unwrap();
+            assert_eq!(detected.fast_path_hits, 0);
+            assert_eq!(detected.updates.len(), 1);
+            assert_eq!(detected.updates[0].bytes, original.as_bytes());
+        }
     }
 
     #[test]

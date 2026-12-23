@@ -39,7 +39,7 @@ mod native {
     use crate::layout::{KclManifest, WorkspaceLayout, reject_symlinks_under};
 
     // Bump whenever evaluation semantics or the private wire representation change.
-    const FORMAT: &[u8] = b"ael-kcl-workspace-v7";
+    const FORMAT: &[u8] = b"ael-kcl-workspace-v8";
 
     pub(crate) fn load(ael_dir: &Path) -> anyhow::Result<Workspace> {
         if let Some(workspace) = load_portable(ael_dir) {

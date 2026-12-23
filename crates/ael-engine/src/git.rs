@@ -361,7 +361,7 @@ fn gix_repo_scope_files(
     ))
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct SourceSnapshot {
     pub files: RepoFiles,
     pub untracked: BTreeSet<String>,
@@ -381,6 +381,10 @@ impl From<RepoFiles> for SourceSnapshot {
 #[derive(Debug, thiserror::Error)]
 #[error("worktree changed during indexing: {0}")]
 pub(crate) struct WorktreeChanged(String);
+
+pub(crate) fn worktree_changed(path: String) -> anyhow::Error {
+    WorktreeChanged(path).into()
+}
 
 /// Discard raced reads and retry from a new inventory. Persistent I/O
 /// failures and invalid input are returned immediately.

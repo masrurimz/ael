@@ -1800,6 +1800,9 @@ pub struct MergedImplBinding {
     pub verifiers: Vec<VerifierRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<Gap>,
+    /// Declaration source locations (`file:line`) of `impl.Bind` blocks merged into this binding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locs: Vec<SourceLoc>,
 }
 
 impl MergedImplBinding {

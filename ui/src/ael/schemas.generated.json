@@ -2473,6 +2473,13 @@
             },
             "type": "array"
           },
+          "locs": {
+            "description": "Declaration source locations (`file:line`) of `impl.Bind` blocks merged into this binding.",
+            "items": {
+              "$ref": "#/$defs/SourceLoc"
+            },
+            "type": "array"
+          },
           "verifiers": {
             "items": {
               "$ref": "#/$defs/SourceAnchor"
@@ -2889,6 +2896,23 @@
             "type": "object"
           }
         ]
+      },
+      "SourceLoc": {
+        "additionalProperties": false,
+        "description": "Source file and 1-based line location of an entity declaration or diagnostic.",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "format": "uint64",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["file", "line"],
+        "type": "object"
       },
       "StateAccess": {
         "description": "Cross-component access policy for a `State` entity matching `schema/ael/arch.k`.",
@@ -9648,6 +9672,13 @@
             },
             "type": "array"
           },
+          "locs": {
+            "description": "Declaration source locations (`file:line`) of `impl.Bind` blocks merged into this binding.",
+            "items": {
+              "$ref": "#/$defs/SourceLoc"
+            },
+            "type": "array"
+          },
           "verifiers": {
             "items": {
               "$ref": "#/$defs/SourceAnchor"
@@ -10064,6 +10095,23 @@
             "type": "object"
           }
         ]
+      },
+      "SourceLoc": {
+        "additionalProperties": false,
+        "description": "Source file and 1-based line location of an entity declaration or diagnostic.",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "format": "uint64",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["file", "line"],
+        "type": "object"
       },
       "StateAccess": {
         "description": "Cross-component access policy for a `State` entity matching `schema/ael/arch.k`.",
@@ -13478,6 +13526,13 @@
                 },
                 "type": "array"
               },
+              "locs": {
+                "description": "Declaration source locations (`file:line`) of `impl.Bind` blocks merged into this binding.",
+                "items": {
+                  "$ref": "#/$defs/SourceLoc"
+                },
+                "type": "array"
+              },
               "verifiers": {
                 "items": {
                   "$ref": "#/$defs/SourceAnchor"
@@ -13598,6 +13653,23 @@
             "type": "object"
           }
         ]
+      },
+      "SourceLoc": {
+        "additionalProperties": false,
+        "description": "Source file and 1-based line location of an entity declaration or diagnostic.",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "format": "uint64",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["file", "line"],
+        "type": "object"
       },
       "StateAccess": {
         "description": "Cross-component access policy for a `State` entity matching `schema/ael/arch.k`.",

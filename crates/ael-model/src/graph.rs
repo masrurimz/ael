@@ -527,6 +527,9 @@ impl Graph {
                     gap.reason = gap.reason.trim().to_owned();
                     gap
                 }));
+                if let Some(loc) = bind.loc {
+                    merged.locs.push(loc);
+                }
             }
         }
         for merged in impl_bindings.values_mut() {
@@ -561,6 +564,8 @@ impl Graph {
             merged.verifiers.dedup();
             merged.gaps.sort();
             merged.gaps.dedup();
+            merged.locs.sort();
+            merged.locs.dedup();
         }
 
         // Merge and validate `security.Label` overlays deterministically, and index `sanitizes` edges.

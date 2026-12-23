@@ -2142,3 +2142,92 @@ impl.Bind(ref.component("private")) { code = [impl.glob("private/**")] }
     repo.remove(target);
     assert!(assert_warm_cold_parity(&repo, &mut engine, &opts).passed());
 }
+
+#[test]
+fn warm_incremental_check_fast_path_memoizes_and_invalidates_immediately() {
+    use std::time::{Duration, Instant};
+
+    const SPEC: &str = r#"
+ael.Component("core") { title = "Fixture", statement = "Core." }
+ael.Operation(ref.component("core"), "run") { title = "Fixture", statement = "Run." }
+impl.Bind(ref.component("core")) { code = [impl.glob("src/**")] }
+impl.Bind(ref.component("core").operation("run")) {
+    code = [impl.symbol("f_00", file = "src/file_00.rs")]
+}
+"#;
+    let mut repo = TestRepo::new();
+    repo.with_kcl_mod("repo", &[]).spec("system.k", &kcl(SPEC));
+    let files: Vec<_> = (0..40)
+        .map(|i| {
+            (
+                format!("src/file_{i:02}.rs"),
+                format!("pub fn f_{i:02}() -> i32 {{ {i} }}\n"),
+            )
+        })
+        .collect();
+    for (path, contents) in &files {
+        repo.write(path, contents);
+    }
+    repo.commit("baseline");
+    let mut setup = engine(&repo);
+    setup.pin().unwrap();
+    repo.commit("pins");
+
+    let opts = incremental();
+    let mut engine = engine(&repo);
+    let first = engine.check(&opts).unwrap();
+    assert!(first.passed(), "{:?}", first.diagnostics());
+
+    let _warm = engine.check(&opts).unwrap();
+    let mut fastest = Duration::MAX;
+    for _ in 0..5 {
+        let start = Instant::now();
+        let report = engine.check(&opts).unwrap();
+        let elapsed = start.elapsed();
+        assert!(report.passed(), "{:?}", report.diagnostics());
+        fastest = fastest.min(elapsed);
+    }
+    assert!(
+        fastest < Duration::from_millis(25),
+        "warm incremental check took {fastest:?}"
+    );
+
+    // A source edit invalidates immediately.
+    repo.write("src/file_00.rs", "pub fn f_00() -> i64 { 0 }\n");
+    let edited = engine.check(&opts).unwrap();
+    assert!(
+        has_rule(&edited, Rule::DriftSignatureChanged),
+        "{:?}",
+        edited.diagnostics()
+    );
+
+    repo.write("src/file_00.rs", &files[0].1);
+    let restored = engine.check(&opts).unwrap();
+    assert!(restored.passed(), "{:?}", restored.diagnostics());
+    let _ = engine.check(&opts).unwrap();
+
+    // A pinfile edit invalidates immediately and cannot be masked by the memoized report.
+    let pins_path = repo.path(".ael/ael.pins");
+    let original_pins = fs::read_to_string(&pins_path).unwrap();
+    fs::write(&pins_path, format!("{original_pins}\n")).unwrap();
+    let pins_changed = engine.check(&opts).unwrap();
+    assert!(
+        has_rule(&pins_changed, Rule::SpecReadonly),
+        "{:?}",
+        pins_changed.diagnostics()
+    );
+    fs::write(&pins_path, &original_pins).unwrap();
+    let _ = engine.check(&opts).unwrap();
+
+    // A staged `.ael/` mutation invalidates immediately.
+    let spec_path = repo.path(".ael/system.k");
+    let original_spec = fs::read_to_string(&spec_path).unwrap();
+    fs::write(&spec_path, original_spec.replace("Core.", "Staged tamper.")).unwrap();
+    repo.git(&["add", ".ael/system.k"]);
+    let staged = engine.check(&opts).unwrap();
+    assert!(
+        has_rule(&staged, Rule::SpecReadonly),
+        "{:?}",
+        staged.diagnostics()
+    );
+}

@@ -47,7 +47,9 @@ use crate::ignore::collect_git_behavior_files;
 use crate::manifests::ManifestFacts;
 use crate::scan::{RepoScan, ScanOptions, render_scan_jsonl};
 pub use crate::session::cache::SharedEngineCache;
-use crate::session::cache::{CheckInputs, GitRevCache, LiveCache};
+use crate::session::cache::{
+    CheckCacheKey, CheckInputs, GitRevCache, LiveCache, SourceInputs, pins_digest,
+};
 use crate::spec_fs::{SpecDir, UnsupportedPinScheme};
 use crate::vet::{VetOptions, VetReport};
 
@@ -271,12 +273,90 @@ impl Engine {
             } else {
                 None
             };
-        let mut report = self.evaluate_check(opts, &base, pinned_base.as_ref(), None)?;
+        let (prv_diags, sources) = self.check_preflight(opts, &base, pinned_base.as_ref())?;
+        let meta =
+            match self
+                .live
+                .ensure_check_loaded(&self.config.repo_root, &self.ael_dir, sources)
+            {
+                Ok(meta) => meta,
+                Err(err) => {
+                    if prv_diags.is_empty() {
+                        return Err(err);
+                    }
+                    return Ok(readonly_blocked_report(opts.strict, &prv_diags));
+                }
+            };
+        let cache_key = if prv_diags.is_empty() && !meta.has_active_changes {
+            pins_digest(&self.config.repo_root).map(|pins_digest| CheckCacheKey {
+                spec_fingerprint: meta.spec_fingerprint,
+                index_generation: meta.index_generation,
+                pins_digest,
+                base_oid: pinned_base.as_ref().map(|oid| oid.as_str().to_owned()),
+                base_display: base.as_str().to_owned(),
+                strict: opts.strict,
+                allow_spec_edit: opts.allow_spec_edit,
+                incremental: opts.incremental,
+            })
+        } else {
+            None
+        };
+        if let Some(key) = &cache_key
+            && let Some(report) = self.live.cached_check(key)
+        {
+            return Ok(report);
+        }
+        let inputs = self.live.check_inputs();
+        let mut report = Self::evaluate_check_loaded(
+            &self.config.repo_root,
+            &mut self.git_cache,
+            opts,
+            &base,
+            pinned_base.as_ref(),
+            None,
+            prv_diags,
+            inputs,
+        )?;
         if opts.incremental {
             let baseline = self.check_baseline(opts, pinned_base.as_ref(), &report)?;
             report.retain_new_diagnostics(&baseline);
         }
+        if let Some(key) = cache_key {
+            self.live.store_check(key, report.clone());
+        }
         Ok(report)
+    }
+
+    fn check_preflight(
+        &mut self,
+        opts: &CheckOptions,
+        base: &GitRev,
+        pinned_base: Option<&GitRev>,
+    ) -> EngineResult<(Vec<Diagnostic>, Option<anyhow::Result<SourceInputs>>)> {
+        let git = GitRepo::new(&self.config.repo_root);
+        // `--allow-spec-edit` accepts a `.ael/` change against the base and nothing else.
+        match pinned_base.filter(|_| !opts.allow_spec_edit) {
+            Some(pinned) => {
+                let verify = || {
+                    git.check_readonly_spec_at(pinned, base)
+                        .map_err(EngineError::Git)
+                };
+                if self.live.index().is_some_and(SymbolIndex::has_source) {
+                    // Both operations only read the worktree. Apply the source snapshot after
+                    // frozen-spec verification and compilation decide its scope.
+                    std::thread::scope(|scope| {
+                        let read = scope.spawn(|| self.live.read_source_inputs(git.root()));
+                        Ok::<_, EngineError>((
+                            verify()?,
+                            Some(read.join().expect("reading worktree sources")),
+                        ))
+                    })
+                } else {
+                    Ok((verify()?, None))
+                }
+            }
+            None => Ok((Vec::new(), None)),
+        }
     }
 
     /// Diagnostics the pinned base has, evaluated with the same options and cached per base.
@@ -351,41 +431,43 @@ impl Engine {
         opts: &CheckOptions,
         base: &GitRev,
         pinned_base: Option<&GitRev>,
-        mut baseline: Option<BaselineInputs<'_>>,
+        baseline: Option<BaselineInputs<'_>>,
     ) -> EngineResult<CheckReport> {
-        let git = GitRepo::new(&self.config.repo_root);
-        let make_readonly_blocked = |diags: &[Diagnostic]| CheckReport {
-            strict: opts.strict,
-            outcome: CheckOutcome::ReadonlySpecBlocked {
-                diagnostics: Diagnostic::enrich_standalone(diags),
-            },
-            known: None,
-        };
-
-        // `--allow-spec-edit` accepts a `.ael/` change against the base and nothing else.
-        let (prv_diags, sources) = match pinned_base.filter(|_| !opts.allow_spec_edit) {
-            Some(pinned) => {
-                let verify = || {
-                    git.check_readonly_spec_at(pinned, base)
-                        .map_err(EngineError::Git)
-                };
-                if self.live.index().is_some_and(SymbolIndex::has_source) {
-                    // Both operations only read the worktree. Apply the source snapshot after
-                    // frozen-spec verification and compilation decide its scope.
-                    std::thread::scope(|scope| {
-                        let read = scope.spawn(|| self.live.read_source_inputs(git.root()));
-                        Ok::<_, EngineError>((
-                            verify()?,
-                            Some(read.join().expect("reading worktree sources")),
-                        ))
-                    })?
-                } else {
-                    (verify()?, None)
-                }
+        let (prv_diags, sources) = self.check_preflight(opts, base, pinned_base)?;
+        if let Err(err) =
+            self.live
+                .ensure_check_loaded(&self.config.repo_root, &self.ael_dir, sources)
+        {
+            if prv_diags.is_empty() {
+                return Err(err);
             }
-            None => (Vec::new(), None),
-        };
+            return Ok(readonly_blocked_report(opts.strict, &prv_diags));
+        }
+        let inputs = self.live.check_inputs();
+        Self::evaluate_check_loaded(
+            &self.config.repo_root,
+            &mut self.git_cache,
+            opts,
+            base,
+            pinned_base,
+            baseline,
+            prv_diags,
+            inputs,
+        )
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_check_loaded(
+        repo_root: &Path,
+        git_cache: &mut GitRevCache,
+        opts: &CheckOptions,
+        base: &GitRev,
+        pinned_base: Option<&GitRev>,
+        mut baseline: Option<BaselineInputs<'_>>,
+        prv_diags: Vec<Diagnostic>,
+        inputs: CheckInputs<'_>,
+    ) -> EngineResult<CheckReport> {
+        let git = GitRepo::new(repo_root);
         // Borrow live caches immutably while mutably accessing `git_cache` — zero full clones.
         let CheckInputs {
             snapshot,
@@ -394,27 +476,13 @@ impl Engine {
             config,
             ownership,
             clean_sources,
-        } = match self
-            .live
-            .ensure_check_inputs(&self.config.repo_root, &self.ael_dir, sources)
-        {
-            Ok(loaded) => loaded,
-            Err(err) => {
-                if prv_diags.is_empty() {
-                    return Err(err);
-                }
-                return Ok(make_readonly_blocked(&prv_diags));
-            }
-        };
-
-        let repo_root = &self.config.repo_root;
+        } = inputs;
         let bound = BoundWorkspace::for_check(repo_root, &ws.graph, index, ownership, snapshot);
         let coverage = bound.coverage();
         let (resolved_verifiers, total_verifiers) = bound.verifier_counts();
 
         let mut diags = ws.graph.diagnostics.clone();
         let mut root_warnings = Vec::new();
-        let git_cache = &mut self.git_cache;
 
         let mut change_report = change::evaluate_changes_with_base_loader(ws, &mut diags, |rev| {
             let workspace = if let Some(inputs) = baseline.as_mut()
@@ -1750,6 +1818,16 @@ impl Engine {
     }
 }
 
+fn readonly_blocked_report(strict: bool, diags: &[Diagnostic]) -> CheckReport {
+    CheckReport {
+        strict,
+        outcome: CheckOutcome::ReadonlySpecBlocked {
+            diagnostics: Diagnostic::enrich_standalone(diags),
+        },
+        known: None,
+    }
+}
+
 pub(crate) fn discovery_config(root: &Path) -> EngineResult<IndexConfig> {
     manifest_index_config(&root.join(".ael"))
 }
@@ -2159,6 +2237,107 @@ mod tests {
         assert!(
             !r2.file_commits.contains_key("src/b.rs"),
             "cache must invalidate when indexed file paths change even if count is unchanged"
+        );
+    }
+
+    const CHECK_CACHE_SPEC: &str = r#"import ael
+import ael.impl
+import ael.ref
+
+ael.Component("core") { title = "Core", statement = "Core module." }
+ael.Operation(ref.component("core"), "run") { title = "Run", statement = "Run primary logic." }
+impl.Bind(ref.component("core")) { code = [impl.glob("src/**")] }
+impl.Bind(ref.component("core").operation("run")) { code = [impl.symbol("alpha", file = "src/lib.rs")] }
+"#;
+
+    fn cache_repo() -> ael_testkit::TestRepo {
+        let mut repo = ael_testkit::TestRepo::new();
+        repo.with_kcl_mod("repo", &[])
+            .spec("system.k", CHECK_CACHE_SPEC)
+            .write("src/lib.rs", "pub fn alpha() -> i32 { 1 }\n");
+        repo.commit("baseline");
+        let mut setup = Engine::new(EngineConfig::new(repo.root().to_path_buf())).unwrap();
+        setup.pin().unwrap();
+        repo.commit("pins");
+        repo
+    }
+
+    #[test]
+    fn check_report_cache_hits_and_invalidates_on_inputs() {
+        let repo = cache_repo();
+        let mut engine = Engine::new(EngineConfig::new(repo.root().to_path_buf())).unwrap();
+        let opts = crate::CheckOptions {
+            allow_spec_edit: true,
+            ..Default::default()
+        };
+        let first = engine.check(&opts).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 0);
+        let second = engine.check(&opts).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 1);
+        assert_eq!(
+            serde_json::to_value(&first).unwrap(),
+            serde_json::to_value(&second).unwrap()
+        );
+
+        let inc = crate::CheckOptions {
+            incremental: true,
+            ..opts.clone()
+        };
+        let _ = engine.check(&inc).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 1);
+        let _ = engine.check(&inc).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 2);
+
+        // Source edit invalidates immediately.
+        repo.write("src/lib.rs", "pub fn alpha() -> i64 { 2 }\n");
+        let _ = engine.check(&inc).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 2);
+        let _ = engine.check(&inc).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 3);
+
+        // Pinfile edit invalidates immediately.
+        let pins = repo.path(".ael/ael.pins");
+        let mut pins_text = fs::read_to_string(&pins).unwrap();
+        pins_text.push('\n');
+        fs::write(&pins, pins_text).unwrap();
+        let _ = engine.check(&inc).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 3);
+        let _ = engine.check(&inc).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 4);
+
+        // Spec edit invalidates immediately.
+        let spec = repo.path(".ael/system.k");
+        let text = fs::read_to_string(&spec).unwrap();
+        fs::write(&spec, text.replace("Core module.", "Core module updated.")).unwrap();
+        let _ = engine.check(&inc).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 4);
+        let _ = engine.check(&inc).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 5);
+    }
+
+    #[test]
+    fn memoized_check_never_bypasses_readonly_spec_for_staged_ael_changes() {
+        let repo = cache_repo();
+        let mut engine = Engine::new(EngineConfig::new(repo.root().to_path_buf())).unwrap();
+        let opts = crate::CheckOptions::default();
+        let first = engine.check(&opts).unwrap();
+        assert!(first.passed(), "{:?}", first.diagnostics());
+        let _ = engine.check(&opts).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 1);
+
+        let spec = repo.path(".ael/system.k");
+        let text = fs::read_to_string(&spec).unwrap();
+        fs::write(&spec, text.replace("Core module.", "Staged tamper.")).unwrap();
+        git_cmd(repo.root(), &["add", ".ael/system.k"]);
+        let report = engine.check(&opts).unwrap();
+        assert_eq!(engine.live.check_cache_hits(), 1);
+        assert!(
+            report
+                .diagnostics()
+                .iter()
+                .any(|d| d.rule == ael_model::Rule::SpecReadonly),
+            "{:?}",
+            report.diagnostics()
         );
     }
 }

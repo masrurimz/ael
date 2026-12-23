@@ -2237,7 +2237,21 @@ fn collect_touched_entities(
                 seeds.insert(key.clone());
                 continue;
             }
-            if before_graph.impl_bindings.get(&key) != after_graph.impl_bindings.get(&key) {
+            // Binding declaration lines shift with unrelated spec edits; compare semantics only.
+            let bindings_changed = match (
+                before_graph.impl_bindings.get(&key),
+                after_graph.impl_bindings.get(&key),
+            ) {
+                (Some(old), Some(new)) => {
+                    let mut old = old.clone();
+                    let mut new = new.clone();
+                    old.locs.clear();
+                    new.locs.clear();
+                    old != new
+                }
+                (old, new) => old != new,
+            };
+            if bindings_changed {
                 seeds.insert(key.clone());
                 continue;
             }

@@ -1105,6 +1105,7 @@ export type SourceAnchor = z.infer<typeof SourceAnchor>;
 export const MergedImplBinding = z.strictObject({
   code: z.array(CodeRef).optional(),
   gaps: z.array(Gap).optional(),
+  locs: z.array(SourceLoc).optional(),
   verifiers: z.array(SourceAnchor).optional(),
 });
 export type MergedImplBinding = z.infer<typeof MergedImplBinding>;
@@ -2901,6 +2902,7 @@ export const ShowEntityDetail = z.strictObject({
     .strictObject({
       code: z.array(CodeRef).optional(),
       gaps: z.array(Gap).optional(),
+      locs: z.array(SourceLoc).optional(),
       verifiers: z.array(SourceAnchor).optional(),
     })
     .optional(),

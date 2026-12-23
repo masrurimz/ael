@@ -333,6 +333,7 @@ impl WorkspaceLayout {
                 .filter(|m| self.live_files.contains(&m.path)),
         );
         let discovered = hierarchy.discover_entities(&live_and_ext.modules, &mut diagnostics);
+        let discovered_binds = hierarchy.discover_impl_binds(&live_and_ext.modules);
         if diagnostics
             .iter()
             .any(|d| d.severity == Severity::Error && d.rule != Rule::SpecSchema)
@@ -381,8 +382,12 @@ impl WorkspaceLayout {
                 .collect()
         };
 
-        let mut declarations =
-            bundle.decode(discovered, discovered_context, &prepared.layout.ael_dir)?;
+        let mut declarations = bundle.decode(
+            discovered,
+            discovered_context,
+            discovered_binds,
+            &prepared.layout.ael_dir,
+        )?;
 
         // Relativize Context source locations before validation so duplicate diagnostics embed
         // portable repo-relative paths rather than absolute staging or worktree paths.
@@ -831,6 +836,7 @@ impl LiveEvalBundle {
         self,
         discovered: Vec<DiscoveredEntity>,
         discovered_context: Vec<DiscoveredContext>,
+        discovered_binds: BTreeMap<EntityKey, Vec<SourceLoc>>,
         ael_dir: &Path,
     ) -> Result<CompiledDeclarations> {
         let mut loc_map: BTreeMap<EntityKey, SourceLoc> = discovered
@@ -885,11 +891,27 @@ impl LiveEvalBundle {
             entities.push(entity);
         }
 
+        let mut bind_locs_by_key = discovered_binds;
         let mut impl_binds = Vec::with_capacity(self.impl_binds.len());
-        for (val, loc) in self.impl_binds {
+        for (val, fallback_loc) in self.impl_binds {
             let mut bind: ImplBinding = serde_json::from_value(val)
                 .map_err(|err| anyhow!("decoding impl.Bind from KCL output: {err}"))?;
-            bind.loc = Some(loc);
+            let resolved_loc = bind_locs_by_key.get_mut(&bind.target).and_then(|locs| {
+                let target_dir = if fallback_loc.file.is_dir() {
+                    fallback_loc.file.as_path()
+                } else {
+                    fallback_loc
+                        .file
+                        .parent()
+                        .unwrap_or(fallback_loc.file.as_path())
+                };
+                let pos = locs
+                    .iter()
+                    .position(|loc| loc.file.parent() == Some(target_dir))
+                    .unwrap_or(0);
+                (!locs.is_empty()).then(|| locs.remove(pos))
+            });
+            bind.loc = Some(resolved_loc.unwrap_or(fallback_loc));
             impl_binds.push(bind);
         }
 
@@ -1160,6 +1182,11 @@ fn relativize_workspace_locs(ws: &mut Workspace, ael_dir: &Path) {
     }
     for entity in ws.graph.entities.values_mut() {
         if let Some(loc) = entity.loc.as_mut() {
+            strip_repo_root_prefix(&mut loc.file, repo_root);
+        }
+    }
+    for binding in ws.graph.impl_bindings.values_mut() {
+        for loc in &mut binding.locs {
             strip_repo_root_prefix(&mut loc.file, repo_root);
         }
     }

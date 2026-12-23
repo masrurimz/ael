@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ael_model::{Diagnostic, EntityId, EntityKey, EntityKind, Rule, SourceLoc};
-use kcl_ast::ast::{ConfigExpr, Expr, SchemaExpr, Stmt};
+use kcl_ast::ast::{CallExpr, ConfigExpr, Expr, SchemaExpr, Stmt};
 
 use crate::layout::ParsedModule;
 
@@ -150,20 +150,7 @@ impl SchemaHierarchy {
 
         for parsed in modules {
             for stmt in &parsed.module.body {
-                let schema_expr = match &stmt.node {
-                    Stmt::Expr(expr_stmt) => expr_stmt.exprs.first().and_then(|e| match &e.node {
-                        Expr::Schema(s) => Some((s, e.line)),
-                        _ => None,
-                    }),
-                    Stmt::Assign(assign) => match &assign.value.node {
-                        Expr::Schema(s) => Some((s, assign.value.line)),
-                        _ => None,
-                    },
-                    Stmt::Unification(unif) => Some((&unif.value.node, unif.value.line)),
-                    _ => None,
-                };
-
-                let Some((schema_expr, line)) = schema_expr else {
+                let Some((schema_expr, line)) = top_level_schema_expr(&stmt.node) else {
                     continue;
                 };
 
@@ -202,6 +189,62 @@ impl SchemaHierarchy {
 
         out
     }
+
+    /// Scan parsed KCL modules for `impl.Bind(...)` blocks and capture their exact `(file, line)`
+    /// declaration locations per target [`EntityKey`].
+    #[must_use]
+    pub fn discover_impl_binds(
+        &self,
+        modules: &[ParsedModule],
+    ) -> BTreeMap<EntityKey, Vec<SourceLoc>> {
+        let mut out: BTreeMap<EntityKey, Vec<SourceLoc>> = BTreeMap::new();
+
+        for parsed in modules {
+            let mut ref_vars: BTreeMap<String, EntityKey> = BTreeMap::new();
+            for stmt in &parsed.module.body {
+                if let Stmt::Assign(assign) = &stmt.node
+                    && let Some(target_var) =
+                        assign.targets.first().map(|t| t.node.get_name().to_owned())
+                    && let Some(key) = extract_ref_entity_key(&assign.value.node, &ref_vars)
+                {
+                    ref_vars.insert(target_var, key);
+                }
+
+                let Some((schema_expr, line)) = top_level_schema_expr(&stmt.node) else {
+                    continue;
+                };
+
+                let name = schema_expr.name.node.get_name();
+                if !matches!(name.as_str(), "impl.Bind" | "Bind") && !name.ends_with(".Bind") {
+                    continue;
+                }
+                let target_expr = schema_expr.args.first().map(|a| &a.node).or_else(|| {
+                    schema_expr.kwargs.iter().find_map(|kw| {
+                        matches!(kw.node.arg.node.get_name().as_str(), "ref" | "target")
+                            .then(|| kw.node.value.as_ref())
+                            .flatten()
+                            .map(|v| &v.node)
+                    })
+                });
+                let Some(target_expr) = target_expr else {
+                    continue;
+                };
+                let Some(key) = extract_ref_entity_key(target_expr, &ref_vars) else {
+                    continue;
+                };
+                out.entry(key).or_default().push(SourceLoc {
+                    file: parsed.path.clone(),
+                    line,
+                });
+            }
+        }
+
+        for locs in out.values_mut() {
+            locs.sort();
+            locs.dedup();
+        }
+        out
+    }
 }
 
 /// Statically discovered entity metadata prior to KCL evaluation.
@@ -236,6 +279,21 @@ pub struct DiscoveredContext {
     pub kind: ContextKind,
     pub title: Option<String>,
     pub loc: SourceLoc,
+}
+
+fn top_level_schema_expr(stmt: &Stmt) -> Option<(&SchemaExpr, u64)> {
+    match stmt {
+        Stmt::Expr(expr_stmt) => expr_stmt.exprs.first().and_then(|e| match &e.node {
+            Expr::Schema(s) => Some((s, e.line)),
+            _ => None,
+        }),
+        Stmt::Assign(assign) => match &assign.value.node {
+            Expr::Schema(s) => Some((s, assign.value.line)),
+            _ => None,
+        },
+        Stmt::Unification(unif) => Some((&unif.value.node, unif.value.line)),
+        _ => None,
+    }
 }
 
 fn collect_schema_exprs<'a>(expr: &'a Expr, line: u64, out: &mut Vec<(&'a SchemaExpr, u64)>) {
@@ -295,24 +353,29 @@ fn extract_entity_id(kind: EntityKind, schema_expr: &SchemaExpr) -> Option<Strin
     None
 }
 
+fn call_string_arg(call: &CallExpr) -> Option<&str> {
+    call.args
+        .first()
+        .and_then(|arg| match &arg.node {
+            Expr::StringLit(lit) => Some(lit.value.as_str()),
+            _ => None,
+        })
+        .or_else(|| {
+            call.keywords.iter().find_map(|kw| {
+                matches!(kw.node.arg.node.get_name().as_str(), "slug" | "id")
+                    .then(|| kw.node.value.as_ref())
+                    .flatten()
+                    .and_then(|val| match &val.node {
+                        Expr::StringLit(lit) => Some(lit.value.as_str()),
+                        _ => None,
+                    })
+            })
+        })
+}
+
 fn extract_component_ref_id(expr: &Expr) -> Option<String> {
     match expr {
-        Expr::Call(call) => {
-            if let Some(first_arg) = call.args.first()
-                && let Expr::StringLit(lit) = &first_arg.node
-            {
-                return Some(lit.value.clone());
-            }
-            for kw in &call.keywords {
-                if matches!(kw.node.arg.node.get_name().as_str(), "slug" | "id")
-                    && let Some(val) = &kw.node.value
-                    && let Expr::StringLit(lit) = &val.node
-                {
-                    return Some(lit.value.clone());
-                }
-            }
-            None
-        }
+        Expr::Call(call) => call_string_arg(call).map(str::to_owned),
         Expr::Schema(s) => {
             if let Some(Expr::StringLit(lit)) = find_config_value(&s.config.node, "id") {
                 return Some(lit.value.clone());
@@ -321,6 +384,80 @@ fn extract_component_ref_id(expr: &Expr) -> Option<String> {
         }
         _ => None,
     }
+}
+
+fn extract_ref_entity_key(
+    expr: &Expr,
+    ref_vars: &BTreeMap<String, EntityKey>,
+) -> Option<EntityKey> {
+    match expr {
+        Expr::Identifier(ident) => ref_vars.get(&ident.get_name()).cloned(),
+        Expr::Call(call) => {
+            let arg_slug = call_string_arg(call)?;
+            if arg_slug.is_empty() {
+                return None;
+            }
+            match &call.func.node {
+                Expr::Selector(sel) => {
+                    let attr = sel
+                        .attr
+                        .node
+                        .names
+                        .last()
+                        .map(|n| n.node.as_str())
+                        .unwrap_or("");
+                    match attr {
+                        "operation" | "state" | "config" => {
+                            let comp_id = extract_component_ref_id(&sel.value.node)?;
+                            if comp_id.is_empty() {
+                                return None;
+                            }
+                            let kind = match attr {
+                                "operation" => EntityKind::Operation,
+                                "state" => EntityKind::State,
+                                "config" => EntityKind::Config,
+                                _ => unreachable!(),
+                            };
+                            let id = EntityId::try_from(format!("{comp_id}::{arg_slug}")).ok()?;
+                            Some(EntityKey::from_id(kind, id))
+                        }
+                        other => {
+                            let kind = kind_from_ref_helper(other)?;
+                            let id = EntityId::try_from(arg_slug.to_owned()).ok()?;
+                            Some(EntityKey::from_id(kind, id))
+                        }
+                    }
+                }
+                Expr::Identifier(ident) => {
+                    let full = ident.get_name();
+                    let leaf = full.rsplit('.').next().unwrap_or(&full);
+                    let kind = kind_from_ref_helper(leaf)?;
+                    let id = EntityId::try_from(arg_slug.to_owned()).ok()?;
+                    Some(EntityKey::from_id(kind, id))
+                }
+                _ => None,
+            }
+        }
+        Expr::Schema(schema) => {
+            let name = schema.name.node.get_name();
+            let leaf = name.rsplit('.').next().unwrap_or(&name);
+            let kind = leaf
+                .strip_suffix("Ref")
+                .and_then(EntityKind::from_schema_name)?;
+            let Expr::StringLit(id_lit) = find_config_value(&schema.config.node, "id")? else {
+                return None;
+            };
+            let id = EntityId::try_from(id_lit.value.clone()).ok()?;
+            Some(EntityKey::from_id(kind, id))
+        }
+        _ => None,
+    }
+}
+
+fn kind_from_ref_helper(name: &str) -> Option<EntityKind> {
+    EntityKind::ALL
+        .into_iter()
+        .find(|kind| kind.as_str() == name)
 }
 
 fn find_config_value<'a>(expr: &'a Expr, key_name: &str) -> Option<&'a Expr> {
