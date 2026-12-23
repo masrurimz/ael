@@ -35,12 +35,6 @@ pub struct SystemContext {
 pub struct Term {
     pub title: String,
     pub statement: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(required))]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(required))]
-    pub rationale: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde_as(deserialize_as = "DefaultOnNull")]
     pub avoid: Vec<String>,
@@ -193,36 +187,6 @@ impl WorkspaceContext {
                 );
                 valid = false;
             }
-            if term
-                .description
-                .as_deref()
-                .is_some_and(|d| d.trim().is_empty())
-            {
-                diagnostics.push(
-                    Diagnostic::new(
-                        Rule::SpecSchema,
-                        format!(
-                            "ael.Term `{display_title}` description must be non-blank when set"
-                        ),
-                    )
-                    .with_loc(term.loc.clone()),
-                );
-                valid = false;
-            }
-            if term
-                .rationale
-                .as_deref()
-                .is_some_and(|r| r.trim().is_empty())
-            {
-                diagnostics.push(
-                    Diagnostic::new(
-                        Rule::SpecSchema,
-                        format!("ael.Term `{display_title}` rationale must be non-blank when set"),
-                    )
-                    .with_loc(term.loc.clone()),
-                );
-                valid = false;
-            }
 
             let mut seen_avoid = BTreeSet::new();
             for entry in &term.avoid {
@@ -346,16 +310,12 @@ mod tests {
                 Term {
                     title: "Customer".into(),
                     statement: "External billing account owner.".into(),
-                    description: None,
-                    rationale: None,
                     avoid: vec!["client".into()],
                     loc: loc(".ael/terms.k", 3),
                 },
                 Term {
                     title: "Client".into(),
                     statement: "Outbound HTTP transport handle.".into(),
-                    description: None,
-                    rationale: None,
                     avoid: vec!["consumer".into()],
                     loc: loc(".ael/terms.k", 9),
                 },
@@ -397,24 +357,18 @@ mod tests {
                 Term {
                     title: "Reverse routing".into(),
                     statement: "Build URL from route.".into(),
-                    description: None,
-                    rationale: None,
                     avoid: vec!["link gen".into()],
                     loc: loc(".ael/terms.k", 3),
                 },
                 Term {
                     title: "reverse   routing".into(),
                     statement: "Duplicate canonical title.".into(),
-                    description: None,
-                    rationale: None,
                     avoid: vec![],
                     loc: loc(".ael/terms.k", 10),
                 },
                 Term {
                     title: "Subrouter".into(),
                     statement: "Child route group.".into(),
-                    description: None,
-                    rationale: None,
                     avoid: vec![
                         "subrouter".into(),
                         "nested".into(),

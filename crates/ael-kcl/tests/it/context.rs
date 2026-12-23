@@ -61,7 +61,6 @@ ael.Term {
 ael.Term {
     title = "Client"
     statement = "Outbound HTTP transport handle."
-    description = "Distinct from billing Customer."
     avoid = ["consumer", "caller"]
 }
 
@@ -91,7 +90,7 @@ ael.Term {
     );
     assert_eq!(ws.context.terms[0].loc.as_ref().unwrap().line, 3);
     assert_eq!(ws.context.terms[1].loc.as_ref().unwrap().line, 9);
-    assert_eq!(ws.context.terms[2].loc.as_ref().unwrap().line, 16);
+    assert_eq!(ws.context.terms[2].loc.as_ref().unwrap().line, 15);
 }
 
 #[test]
@@ -205,6 +204,30 @@ ael.System { title = "Demo", statement = "Valid.", description = "   " }
             "blank_term_avoid",
             r#"import ael
 ael.Term { title = "Route", statement = "Valid.", avoid = ["  "] }
+"#,
+        ),
+        (
+            "term_rejects_description",
+            r#"import ael
+ael.Term { title = "Route", statement = "Valid.", description = "Not allowed on Term." }
+"#,
+        ),
+        (
+            "term_rejects_rationale",
+            r#"import ael
+ael.Term { title = "Route", statement = "Valid.", rationale = "Not allowed on Term." }
+"#,
+        ),
+        (
+            "term_missing_statement",
+            r#"import ael
+ael.Term { title = "Route" }
+"#,
+        ),
+        (
+            "system_missing_title",
+            r#"import ael
+ael.System { statement = "Missing title." }
 "#,
         ),
     ] {
@@ -353,4 +376,24 @@ fn ontology_reference_places_context_before_four_facets_and_filters_system_and_t
     assert_eq!(ctx_mod.modules.len(), 1);
     assert_eq!(ctx_mod.modules[0].module, "ael.context");
     assert_eq!(ctx_mod.modules[0].schemas.len(), 2);
+
+    let system_doc = ctx_mod.modules[0]
+        .schemas
+        .iter()
+        .find(|s| s.name == "System")
+        .expect("System schema");
+    assert_eq!(system_doc.parent.as_deref(), Some("Documented"));
+
+    let term_doc = ctx_mod.modules[0]
+        .schemas
+        .iter()
+        .find(|s| s.name == "Term")
+        .expect("Term schema");
+    assert_eq!(
+        term_doc.parent, None,
+        "Term must be standalone, not Documented"
+    );
+    let term_fields: Vec<&str> = term_doc.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(term_fields, ["title", "statement", "avoid"]);
+    assert!(term_doc.inherited_fields.is_empty());
 }

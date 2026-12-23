@@ -1608,9 +1608,7 @@ export type MapSystem = z.infer<typeof MapSystem>;
 
 export const MapTerm = z.strictObject({
   avoid: z.array(z.string()).optional(),
-  description: z.string().nullable().optional(),
   loc: z.union([SourceLoc, z.null()]).optional(),
-  rationale: z.string().nullable().optional(),
   statement: z.string(),
   title: z.string(),
 });

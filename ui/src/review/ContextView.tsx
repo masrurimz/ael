@@ -73,19 +73,6 @@ export function ContextView({
                 <dt className="t-strong break-words">{term.title}</dt>
                 <dd className="flex min-w-0 flex-col gap-1.5">
                   <p className="t-body text-pretty break-words">{term.statement}</p>
-                  {term.description != null && (
-                    <p className="t-body whitespace-pre-line text-pretty break-words text-secondary">
-                      {term.description}
-                    </p>
-                  )}
-                  {term.rationale != null && (
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="t-note text-secondary">Rationale</span>
-                      <p className="t-body whitespace-pre-line text-pretty break-words text-secondary">
-                        {term.rationale}
-                      </p>
-                    </div>
-                  )}
                   {term.avoid !== undefined && term.avoid.length > 0 && (
                     <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5">
                       <span className="t-note text-secondary">Avoid</span>

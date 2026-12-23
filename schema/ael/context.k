@@ -33,7 +33,7 @@ schema System(Documented):
         len(description.strip()) > 0 if description is not Undefined and description is not None, "System description must be non-blank when set"
         len(rationale.strip()) > 0 if rationale is not Undefined and rationale is not None, "System rationale must be non-blank when set"
 
-schema Term(Documented):
+schema Term:
     """Canonical domain term (repeatable).
 
     Examples
@@ -48,11 +48,11 @@ schema Term(Documented):
     }
     ```
     """
+    title: str # Canonical concept name (unique across the workspace after case- and whitespace-folding).
+    statement: str # Concise present-tense definition of what this term means in this system.
     avoid?: [str] # Confused synonyms to avoid for this concept (per-concept guidance, not global bans).
 
     check:
         len(title.strip()) > 0, "Term title must be non-blank"
         len(statement.strip()) > 0, "Term statement must be non-blank"
-        len(description.strip()) > 0 if description is not Undefined and description is not None, "Term description must be non-blank when set"
-        len(rationale.strip()) > 0 if rationale is not Undefined and rationale is not None, "Term rationale must be non-blank when set"
         all a in avoid { len(a.strip()) > 0 } if avoid is not Undefined and avoid is not None, "Term avoid entries must be non-blank"

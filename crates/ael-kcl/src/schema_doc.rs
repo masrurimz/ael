@@ -377,7 +377,7 @@ impl OntologyReference {
         let mut out = String::new();
         out.push_str("# AEL ontology schema index\n");
         out.push_str(
-            "\nUse `ael doc <Topic>` for compact KCL templates or `--full` for tables and examples. Context and core entities inherit `Documented`.\n",
+            "\nUse `ael doc <Topic>` for compact KCL templates or `--full` for tables and examples. `System` and core entities inherit `Documented`.\n",
         );
 
         for module in &self.modules {

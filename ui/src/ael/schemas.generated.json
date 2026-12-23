@@ -6092,9 +6092,6 @@
             },
             "type": "array"
           },
-          "description": {
-            "type": ["string", "null"]
-          },
           "loc": {
             "anyOf": [
               {
@@ -6104,9 +6101,6 @@
                 "type": "null"
               }
             ]
-          },
-          "rationale": {
-            "type": ["string", "null"]
           },
           "statement": {
             "type": "string"

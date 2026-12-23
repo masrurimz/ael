@@ -430,4 +430,67 @@ ael.System { title = "Beta", statement = "Duplicate system." }
         let text = stdout(&doc);
         assert!(text.contains("ael.context"), "ael doc {topic}:\n{text}");
     }
+
+    // Verify malformed Term (rejecting description/rationale) and duplicate Term fail `ael check`.
+    let bad_term = TestRepo::new();
+    bad_term.with_kcl_mod("bad_term", &[]).spec(
+        "model.k",
+        r#"import ael
+ael.Term {
+    title = "Route"
+    statement = "Ordered matcher chain."
+    description = "Disallowed on Term."
+}
+"#,
+    );
+    let bad_check = run_ael(bad_term.root(), &["check", "--json"], true);
+    assert_eq!(
+        bad_check.status.code(),
+        Some(1),
+        "Term with description must fail check"
+    );
+    let bad_json: Value = serde_json::from_str(&stdout(&bad_check)).unwrap();
+    assert!(
+        bad_json["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["rule"] == "spec/schema"),
+        "{bad_json}"
+    );
+
+    let dup_terms = TestRepo::new();
+    dup_terms.with_kcl_mod("dup_terms", &[]).spec(
+        "model.k",
+        r#"import ael
+ael.Term {
+    title = "Reverse routing"
+    statement = "First definition."
+    avoid = ["URL formatting"]
+}
+ael.Term {
+    title = "reverse   routing"
+    statement = "Duplicate canonical title in same file."
+}
+"#,
+    );
+    let dup_term_check = run_ael(dup_terms.root(), &["check", "--json"], true);
+    assert_eq!(
+        dup_term_check.status.code(),
+        Some(1),
+        "duplicate Term must fail check"
+    );
+    let dup_term_json: Value = serde_json::from_str(&stdout(&dup_term_check)).unwrap();
+    assert!(
+        dup_term_json["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["rule"] == "spec/schema"
+                && d["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("duplicate ael.Term")),
+        "{dup_term_json}"
+    );
 }

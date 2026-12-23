@@ -25,12 +25,6 @@
 ### Terms
 {%- for term in map.context.terms %}
 - **{{ self::md_cell(term.title) }}**: {{ self::md_cell(term.statement) }}{% if !term.avoid.is_empty() %} (avoid: {{ self::avoid_list(term) }}){% endif %}
-  {%- if let Some(desc) = term.description %}
-  {{ self::md_one_line(desc) }}
-  {%- endif %}
-  {%- if let Some(rat) = term.rationale %}
-  *Rationale:* {{ self::md_one_line(rat) }}
-  {%- endif %}
 {%- endfor %}
 {%- endif %}
 {%- endif %}

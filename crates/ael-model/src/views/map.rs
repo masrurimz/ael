@@ -187,10 +187,6 @@ impl MapSystem {
 pub struct MapTerm {
     pub title: String,
     pub statement: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rationale: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -202,18 +198,6 @@ impl MapTerm {
         Self {
             title: one_line(&term.title),
             statement: one_line(&term.statement),
-            description: term
-                .description
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            rationale: term
-                .rationale
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
             avoid: term.avoid.iter().map(|entry| one_line(entry)).collect(),
             loc: term.loc.clone(),
         }
