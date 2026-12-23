@@ -5892,29 +5892,6 @@
         "required": ["id", "statement"],
         "type": "object"
       },
-      "MapContext": {
-        "additionalProperties": false,
-        "description": "Optional workspace Context (`ael.System` and `ael.Term`) preceding the four facets.",
-        "properties": {
-          "system": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/MapSystem"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "terms": {
-            "items": {
-              "$ref": "#/$defs/MapTerm"
-            },
-            "type": "array"
-          }
-        },
-        "type": "object"
-      },
       "MapEffectForbid": {
         "additionalProperties": false,
         "description": "Effects an operation or flow forbids.",
@@ -6052,66 +6029,6 @@
         "required": ["entity", "statement"],
         "type": "object"
       },
-      "MapSystem": {
-        "additionalProperties": false,
-        "description": "System framing (`ael.System`) projected into [`MapReport`].",
-        "properties": {
-          "description": {
-            "type": ["string", "null"]
-          },
-          "loc": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/SourceLoc"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "rationale": {
-            "type": ["string", "null"]
-          },
-          "statement": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          }
-        },
-        "required": ["title", "statement"],
-        "type": "object"
-      },
-      "MapTerm": {
-        "additionalProperties": false,
-        "description": "Canonical domain concept (`ael.Term`) projected into [`MapReport`].",
-        "properties": {
-          "avoid": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "loc": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/SourceLoc"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "statement": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          }
-        },
-        "required": ["title", "statement"],
-        "type": "object"
-      },
       "MeasureRef": {
         "additionalProperties": false,
         "description": "Kind-constrained reference to an entity whose [`EntityKind`] is enforced at compile time and\nvalidated on deserialization.",
@@ -6170,6 +6087,89 @@
         },
         "required": ["file", "line"],
         "type": "object"
+      },
+      "SystemContext": {
+        "additionalProperties": false,
+        "description": "Whole-workspace system framing (`ael.System`, at most one per workspace).",
+        "properties": {
+          "description": {
+            "type": ["string", "null"]
+          },
+          "loc": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SourceLoc"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rationale": {
+            "type": ["string", "null"]
+          },
+          "statement": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": ["title", "statement"],
+        "type": "object"
+      },
+      "Term": {
+        "additionalProperties": false,
+        "description": "Canonical domain concept (`ael.Term`, repeatable; `title` is canonical).",
+        "properties": {
+          "avoid": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "loc": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SourceLoc"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "statement": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": ["title", "statement"],
+        "type": "object"
+      },
+      "WorkspaceContext": {
+        "additionalProperties": false,
+        "description": "Validated workspace-level Context declarations preceding the four facets.",
+        "properties": {
+          "system": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SystemContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/$defs/Term"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -6190,7 +6190,7 @@
         "type": "array"
       },
       "context": {
-        "$ref": "#/$defs/MapContext",
+        "$ref": "#/$defs/WorkspaceContext",
         "description": "Optional workspace Context (`ael.System` and `ael.Term`), omitted when empty."
       },
       "corpus_status": {

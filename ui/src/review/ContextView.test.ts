@@ -1,11 +1,11 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
-import { type MapContext, MapReport } from '../ael/schema';
+import { MapReport, type WorkspaceContext } from '../ael/schema';
 import { analyzeAelLines } from '../document/aelHighlight';
 import { ContextView, hasMapContext } from './ContextView';
 
-const render = (context: MapContext | null | undefined, showSystemTitle = true) =>
+const render = (context: WorkspaceContext | null | undefined, showSystemTitle = true) =>
   renderToStaticMarkup(createElement(ContextView, { context, showSystemTitle })).replaceAll(
     /<[^>]+>/g,
     ' ',
@@ -20,7 +20,7 @@ it('returns empty output when context is absent or empty', () => {
 });
 
 it('renders System framing and canonical Terms with avoid guidance', () => {
-  const ctx: MapContext = {
+  const ctx: WorkspaceContext = {
     system: {
       title: 'Gorilla Mux',
       statement: 'HTTP request router and URL matcher for Go net/http services.',

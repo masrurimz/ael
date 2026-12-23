@@ -1597,29 +1597,6 @@ export const MapComponent = z.strictObject({
 });
 export type MapComponent = z.infer<typeof MapComponent>;
 
-export const MapSystem = z.strictObject({
-  description: z.string().nullable().optional(),
-  loc: z.union([SourceLoc, z.null()]).optional(),
-  rationale: z.string().nullable().optional(),
-  statement: z.string(),
-  title: z.string(),
-});
-export type MapSystem = z.infer<typeof MapSystem>;
-
-export const MapTerm = z.strictObject({
-  avoid: z.array(z.string()).optional(),
-  loc: z.union([SourceLoc, z.null()]).optional(),
-  statement: z.string(),
-  title: z.string(),
-});
-export type MapTerm = z.infer<typeof MapTerm>;
-
-export const MapContext = z.strictObject({
-  system: z.union([MapSystem, z.null()]).optional(),
-  terms: z.array(MapTerm).optional(),
-});
-export type MapContext = z.infer<typeof MapContext>;
-
 export const MapEffectForbid = z.strictObject({ effects: z.array(Effect), entity: z.string() });
 export type MapEffectForbid = z.infer<typeof MapEffectForbid>;
 
@@ -1675,10 +1652,33 @@ export const MapRule = z.strictObject({
 });
 export type MapRule = z.infer<typeof MapRule>;
 
+export const SystemContext = z.strictObject({
+  description: z.string().nullable().optional(),
+  loc: z.union([SourceLoc, z.null()]).optional(),
+  rationale: z.string().nullable().optional(),
+  statement: z.string(),
+  title: z.string(),
+});
+export type SystemContext = z.infer<typeof SystemContext>;
+
+export const Term = z.strictObject({
+  avoid: z.array(z.string()).optional(),
+  loc: z.union([SourceLoc, z.null()]).optional(),
+  statement: z.string(),
+  title: z.string(),
+});
+export type Term = z.infer<typeof Term>;
+
+export const WorkspaceContext = z.strictObject({
+  system: z.union([SystemContext, z.null()]).optional(),
+  terms: z.array(Term).optional(),
+});
+export type WorkspaceContext = z.infer<typeof WorkspaceContext>;
+
 export const MapReport = z.strictObject({
   components: z.array(MapComponent),
   constraints: z.array(MapRule).optional(),
-  context: MapContext.optional(),
+  context: WorkspaceContext.optional(),
   corpus_status: CorpusStatus,
   external_components: z.array(z.string()).optional(),
   facets: MapFacets,

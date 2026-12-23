@@ -1,9 +1,11 @@
 // Workspace Context (`ael.System` and `ael.Term`): shown ahead of the four specification facets.
-import type { MapContext } from '../ael/schema';
+import type { WorkspaceContext } from '../ael/schema';
 import { CapsLabel, Stamp } from '../atoms';
 
 /** True when `context` carries a `System` framing or at least one canonical `Term`. */
-export function hasMapContext(context: MapContext | null | undefined): context is MapContext {
+export function hasMapContext(
+  context: WorkspaceContext | null | undefined,
+): context is WorkspaceContext {
   if (context == null) return false;
   return context.system != null || (context.terms?.length ?? 0) > 0;
 }
@@ -19,7 +21,7 @@ export function ContextView({
   context,
   showSystemTitle = true,
 }: {
-  context: MapContext | null | undefined;
+  context: WorkspaceContext | null | undefined;
   /** Hide the system title when an enclosing `SubjectHeader` already displays it. */
   showSystemTitle?: boolean;
 }) {

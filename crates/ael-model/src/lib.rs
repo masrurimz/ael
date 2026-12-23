@@ -51,9 +51,9 @@ pub use views::{
     EntityConfigGate, FileKind, ForbidRuleDto, GitCommitSummary, GitHistoryStatus, GitRefSummary,
     GitRevisions, GitState, HistoryAssumption, HistoryBatch, HistoryBatchItem, HistoryChange,
     HistoryGitProvenance, HistoryReport, ItemError, ItemErrorCode, MIN_SHALLOW_COMMITS,
-    MapComponent, MapContext, MapEffectForbid, MapPinStatus, MapReport, MapRule, MapSystem,
-    MapTerm, OperationContractDto, OperationFootprint, OwnerClaim, OwnerRef, OwnershipOutcome,
-    PhaseState, PinState, ProvenanceCommit, ProvenanceEvent, RenderedContext, ResolvedAnchor,
-    ScopeLevel, ScopedRuleDto, ShowEntityDetail, SymbolOwnerDto, UnresolvedAnchor,
+    MapComponent, MapEffectForbid, MapPinStatus, MapReport, MapRule, OperationContractDto,
+    OperationFootprint, OwnerClaim, OwnerRef, OwnershipOutcome, PhaseState, PinState,
+    ProvenanceCommit, ProvenanceEvent, RenderedContext, ResolvedAnchor, ScopeLevel, ScopedRuleDto,
+    ShowEntityDetail, SymbolOwnerDto, UnresolvedAnchor,
 };
 pub use workspace::{Change, IndexSettings, Waiver, WaiverRule, Workspace};

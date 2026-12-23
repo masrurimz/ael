@@ -850,8 +850,7 @@ impl LiveEvalBundle {
 
         let mut systems = Vec::with_capacity(self.systems.len());
         for (val, dir, fallback_loc) in self.systems {
-            let mut sys: SystemContext = serde_json::from_value(val)
-                .map_err(|err| anyhow!("decoding ael.System from KCL output: {err}"))?;
+            let mut sys = decode_system_context(val)?;
             sys.loc = Some(claim_context_loc(
                 &mut context_locs,
                 dir,
@@ -864,8 +863,7 @@ impl LiveEvalBundle {
 
         let mut terms = Vec::with_capacity(self.terms.len());
         for (val, dir, fallback_loc) in self.terms {
-            let mut term: Term = serde_json::from_value(val)
-                .map_err(|err| anyhow!("decoding ael.Term from KCL output: {err}"))?;
+            let mut term = decode_term(val)?;
             term.loc = Some(claim_context_loc(
                 &mut context_locs,
                 dir,
@@ -914,6 +912,25 @@ impl LiveEvalBundle {
 }
 
 type ContextLocPool = BTreeMap<(PathBuf, ContextKind), Vec<(Option<String>, SourceLoc)>>;
+
+fn decode_system_context(mut val: Value) -> Result<SystemContext> {
+    if let Value::Object(ref mut map) = val {
+        map.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "title" | "statement" | "description" | "rationale"
+            )
+        });
+    }
+    serde_json::from_value(val).map_err(|err| anyhow!("decoding ael.System from KCL output: {err}"))
+}
+
+fn decode_term(mut val: Value) -> Result<Term> {
+    if let Value::Object(ref mut map) = val {
+        map.retain(|key, _| matches!(key.as_str(), "title" | "statement" | "avoid"));
+    }
+    serde_json::from_value(val).map_err(|err| anyhow!("decoding ael.Term from KCL output: {err}"))
+}
 
 fn claim_context_loc(
     pool: &mut ContextLocPool,
