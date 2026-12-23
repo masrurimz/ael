@@ -135,7 +135,10 @@ impl CliRpc for CliPinRequest {
 
 /// Request body for `POST /_cli/map`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct CliMapRequest {}
+pub(crate) struct CliMapRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) query: Option<String>,
+}
 
 impl CliRpc for CliMapRequest {
     const PATH: &'static str = "/_cli/map";
@@ -143,7 +146,7 @@ impl CliRpc for CliMapRequest {
     type Response = MapReport;
 
     fn evaluate(&self, engine: &mut Engine) -> EngineResult<MapReport> {
-        engine.map()
+        engine.map_filtered(self.query.as_deref())
     }
 }
 

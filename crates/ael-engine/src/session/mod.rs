@@ -700,6 +700,15 @@ impl Engine {
     /// # Errors
     /// Returns an error if `.ael/` is missing or fails to compile.
     pub fn map(&mut self) -> EngineResult<crate::map::MapReport> {
+        self.map_filtered(None)
+    }
+
+    /// Build a [`crate::map::MapReport`] optionally filtered by a case-insensitive keyword query,
+    /// from the compiled spec without scanning source files.
+    ///
+    /// # Errors
+    /// Returns an error if `.ael/` is missing or fails to compile.
+    pub fn map_filtered(&mut self, query: Option<&str>) -> EngineResult<crate::map::MapReport> {
         let ws = self
             .live
             .ensure_workspace(&self.config.repo_root, &self.ael_dir)?;
@@ -708,7 +717,9 @@ impl Engine {
             Ok(None) => crate::map::MapPinStatus::Missing,
             Err(_) => crate::map::MapPinStatus::Unreadable,
         };
-        Ok(crate::map::MapReport::from_workspace(ws, pin_status))
+        Ok(crate::map::MapReport::from_workspace_filtered(
+            ws, pin_status, query,
+        ))
     }
 
     /// Build [`crate::contract::EditContractBatch`] edit contracts for one or more paths in a

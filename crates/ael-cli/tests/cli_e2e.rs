@@ -2172,7 +2172,7 @@ fn missing_ael_dir_hint_help_surface_and_quiet_broken_pipe_handling() {
         &["inspect", "component.fixture", "--commits", "5"],
         &["contract"],
         &["history"],
-        &["map", "component.fixture"],
+        &["map", "--unknown-flag"],
     ] {
         let out = run_ael(live.root(), invalid);
         assert_eq!(
@@ -2181,6 +2181,12 @@ fn missing_ael_dir_hint_help_surface_and_quiet_broken_pipe_handling() {
             "{invalid:?} should fail with exit code 2: {out:?}"
         );
     }
+
+    let filtered_map = ael_stdout(live.root(), &["map", "tick"]);
+    assert!(
+        filtered_map.contains("(filter: tick)") && filtered_map.contains("operation.fixture::tick"),
+        "expected filtered map to surface matching operation: {filtered_map}"
+    );
 }
 
 #[test]
@@ -2211,6 +2217,100 @@ fn history_renders_each_id_with_one_template() {
         markdown.contains("\n\n---\n\n# History: `operation.fixture::tick`"),
         "{markdown}"
     );
+}
+
+#[test]
+fn map_query_filters_entities_and_context_and_preserves_unfiltered_output() {
+    let repo = portable_repo();
+    repo.spec(
+        "context.k",
+        r#"import ael
+
+ael.System {
+    title = "Portable Service"
+    statement = "Handles fixture ticks."
+}
+
+ael.Term {
+    title = "Tick"
+    statement = "A fixture tick operation."
+}
+
+ael.Term {
+    title = "Other"
+    statement = "Unrelated glossary entry."
+}
+"#,
+    );
+    let root = repo.root();
+
+    let unfiltered_md = ael_stdout(root, &["map"]);
+    assert!(
+        unfiltered_md.starts_with("# System map: Portable Service\n\n## Context\n"),
+        "{unfiltered_md}"
+    );
+    assert!(unfiltered_md.contains("### Terms"), "{unfiltered_md}");
+    assert!(unfiltered_md.contains("**Tick**"), "{unfiltered_md}");
+    assert!(unfiltered_md.contains("**Other**"), "{unfiltered_md}");
+    assert!(!unfiltered_md.contains("(filter:"), "{unfiltered_md}");
+
+    let unfiltered_json: Value =
+        serde_json::from_str(&ael_stdout(root, &["map", "--json"])).unwrap();
+    assert_eq!(unfiltered_json["system"], "Portable Service");
+    assert!(unfiltered_json.get("query").is_none(), "{unfiltered_json}");
+    assert!(
+        unfiltered_json.get("matched_entities").is_none(),
+        "{unfiltered_json}"
+    );
+    assert_eq!(
+        unfiltered_json["context"]["terms"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let filtered_md = ael_stdout(root, &["map", "tick"]);
+    assert!(
+        filtered_md.starts_with("# System map: Portable Service (filter: tick)\n"),
+        "{filtered_md}"
+    );
+    assert!(
+        filtered_md.contains("operation.fixture::tick"),
+        "{filtered_md}"
+    );
+    assert!(filtered_md.contains("**Tick**"), "{filtered_md}");
+    assert!(!filtered_md.contains("**Other**"), "{filtered_md}");
+    assert!(!filtered_md.contains("Requirements:"), "{filtered_md}");
+    assert!(
+        !filtered_md.contains("## System invariants"),
+        "{filtered_md}"
+    );
+
+    let filtered_json: Value =
+        serde_json::from_str(&ael_stdout(root, &["map", "tick", "--json"])).unwrap();
+    assert_eq!(filtered_json["query"], "tick");
+    assert_eq!(
+        filtered_json["context"]["terms"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(filtered_json["context"]["terms"][0]["title"], "Tick");
+    let matched = &filtered_json["matched_entities"][0];
+    assert_eq!(matched["entity"], "operation.fixture::tick");
+    assert_eq!(matched["owner"], "fixture");
+    assert!(
+        matched["loc"]
+            .as_str()
+            .is_some_and(|loc| loc.starts_with(".ael/system.k:")),
+        "{filtered_json}"
+    );
+
+    let no_match = ael_stdout(root, &["map", "nothingmatches"]);
+    assert!(
+        no_match.contains("No modeled entities matched `nothingmatches`."),
+        "{no_match}"
+    );
+    assert!(!no_match.contains("## Context"), "{no_match}");
 }
 
 #[test]
@@ -5429,6 +5529,8 @@ ael.Flow("write_path") {
             "--json",
         ][..],
         &["map", "--json", "--pretty"],
+        &["map", "append", "--json"],
+        &["map", "append"],
         &["contract", "src/journal/writer.rs"],
         &["contract", "src/journal/writer.rs", "--json"],
         &["history", "component.journal", "--json"],

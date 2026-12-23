@@ -34,7 +34,8 @@ pub use history::{
     ProvenanceEvent,
 };
 pub use map::{
-    CorpusStatus, MapComponent, MapEffectForbid, MapPinStatus, MapReport, MapRule, one_line,
+    CorpusStatus, MapComponent, MapEffectForbid, MapMatchedEntity, MapPinStatus, MapReport,
+    MapRule, one_line,
 };
 
 fn reference_ids(values: &[impl ToString]) -> Vec<String> {

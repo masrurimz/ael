@@ -326,9 +326,14 @@ enum Commands {
     /// Print the system map: workspace Context (`ael.System` and `ael.Term`), each component's
     /// ownership, forbids and statement, then the rules that apply across the system.
     ///
+    /// Pass optional keyword(s) to filter the map to matching components, rules, context, and
+    /// entities.
     /// The header says whether `.ael/ael.pins` is present; the map does not check it. The map
     /// ends with the commands to run next. It reads the spec only, never the code.
     Map {
+        /// Optional keyword(s) filtering components, rules, context, and entities in the map.
+        #[arg(value_name = "QUERY")]
+        query: Vec<String>,
         #[command(flatten)]
         output: OutputArgs,
     },
@@ -1079,8 +1084,10 @@ fn dispatch(
             })?;
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Map { output } => {
-            let report = system_map(root, use_daemon)?;
+        Commands::Map { query, output } => {
+            let joined = query.join(" ");
+            let filter = (!joined.trim().is_empty()).then_some(joined);
+            let report = system_map(root, filter, use_daemon)?;
             write_report(out, output.json, output.pretty, &report, || {
                 render::map(&report)
             })?;
@@ -1707,7 +1714,7 @@ fn run_agent_hook(
     let root = resolved_root.as_path();
     let allow_spec_edit = env_flag("AEL_ALLOW_SPEC_EDIT");
     if matches!(event, HookEvent::SessionStart) {
-        match system_map(root, use_daemon) {
+        match system_map(root, None, use_daemon) {
             Ok(map) => {
                 return hook::write_output(
                     out,
@@ -1799,8 +1806,8 @@ fn open_engine(root: &Path) -> Result<Engine> {
     Ok(Engine::new(EngineConfig::new(root))?)
 }
 
-fn system_map(root: &Path, use_daemon: bool) -> Result<MapReport> {
-    call_or_local(root, use_daemon, &CliMapRequest {})
+fn system_map(root: &Path, query: Option<String>, use_daemon: bool) -> Result<MapReport> {
+    call_or_local(root, use_daemon, &CliMapRequest { query })
 }
 
 /// List the `.ael/` files that differ from the base and ask on the terminal whether to accept them.

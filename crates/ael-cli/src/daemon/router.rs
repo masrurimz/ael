@@ -230,7 +230,7 @@ pub(crate) fn build_uds_router(state: Arc<DaemonState>) -> Router {
             post(cli_rpc::<CliDiffImpactRequest>),
         )
         .route(CliShowRequest::PATH, post(cli_rpc::<CliShowRequest>))
-        .route(CliMapRequest::PATH, post(cli_rpc_unit::<CliMapRequest>))
+        .route(CliMapRequest::PATH, post(cli_rpc::<CliMapRequest>))
         .route(
             CliContractsRequest::PATH,
             post(cli_rpc::<CliContractsRequest>),
@@ -394,13 +394,6 @@ async fn cli_rpc<R: CliRpc>(
         .run_engine("self", move |engine| req.evaluate(engine))
         .await?;
     Ok(json_response(StatusCode::OK, response))
-}
-
-/// Answer `R`, a request without fields, whatever body the caller sent.
-async fn cli_rpc_unit<R: CliRpc + Default>(
-    state: State<Arc<DaemonState>>,
-) -> Result<Response, ApiRejection> {
-    cli_rpc(state, Json(R::default())).await
 }
 
 // ---------------------------------------------------------------------------

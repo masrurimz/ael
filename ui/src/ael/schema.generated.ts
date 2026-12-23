@@ -2433,6 +2433,16 @@ export const MapFacets = z.strictObject({
 });
 export type MapFacets = z.infer<typeof MapFacets>;
 
+export const MapMatchedEntity = z.strictObject({
+  entity: z.string(),
+  kind: EntityKind,
+  loc: z.string().nullable().optional(),
+  owner: z.string().nullable().optional(),
+  statement: z.string(),
+  title: z.string(),
+});
+export type MapMatchedEntity = z.infer<typeof MapMatchedEntity>;
+
 export const MapPinStatus = z.enum(['present', 'missing', 'unreadable']);
 export type MapPinStatus = z.infer<typeof MapPinStatus>;
 
@@ -2485,7 +2495,9 @@ export const MapReport = z.strictObject({
     .min(0)
     .max(18446744073709552000)
     .refine(Number.isInteger, 'Expected an integer'),
+  matched_entities: z.array(MapMatchedEntity).optional(),
   pin_status: MapPinStatus,
+  query: z.string().nullable().optional(),
   system: z.string(),
   total_entities: z
     .number()

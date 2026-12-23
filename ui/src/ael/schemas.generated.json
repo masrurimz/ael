@@ -7819,6 +7819,35 @@
         "required": ["ids", "omitted"],
         "type": "object"
       },
+      "MapMatchedEntity": {
+        "additionalProperties": false,
+        "description": "A matched entity that is not already rendered as a component, constraint, or invariant.",
+        "properties": {
+          "entity": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/$defs/EntityKind"
+          },
+          "loc": {
+            "description": "Declaration source location formatted as `file:line`.",
+            "type": ["string", "null"]
+          },
+          "owner": {
+            "description": "Owning component ID, without `component.`.",
+            "type": ["string", "null"]
+          },
+          "statement": {
+            "description": "The statement on one line.",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": ["entity", "kind", "title", "statement"],
+        "type": "object"
+      },
       "MapPinStatus": {
         "description": "Whether `.ael/ael.pins` could be read. The map does not compare it with the code.",
         "enum": ["present", "missing", "unreadable"],
@@ -8068,8 +8097,19 @@
         "minimum": 0,
         "type": "integer"
       },
+      "matched_entities": {
+        "description": "Matched entities not already rendered as components, constraints, or invariants.",
+        "items": {
+          "$ref": "#/$defs/MapMatchedEntity"
+        },
+        "type": "array"
+      },
       "pin_status": {
         "$ref": "#/$defs/MapPinStatus"
+      },
+      "query": {
+        "description": "The trimmed keyword filter, when the map is filtered.",
+        "type": ["string", "null"]
       },
       "system": {
         "description": "`ael.System.title` when declared; otherwise the single root component's ID or `Repository`.",
