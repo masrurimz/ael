@@ -3274,6 +3274,1000 @@
     "title": "ContextEnvelope",
     "type": "object"
   },
+  "DiffImpactReport": {
+    "$defs": {
+      "ActiveLanguageLimit": {
+        "additionalProperties": false,
+        "description": "Static resolution limits for one enabled language observed in this repository.",
+        "properties": {
+          "import_precision": {
+            "$ref": "#/$defs/ImportPrecisionKind"
+          },
+          "known_limits": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "language": {
+            "type": "string"
+          }
+        },
+        "required": ["language", "import_precision", "known_limits"],
+        "type": "object"
+      },
+      "DiffTarget": {
+        "description": "Right-hand comparison target for semantic diffs and drift checks.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The live uncommitted working tree on disk.",
+            "properties": {
+              "kind": {
+                "const": "worktree",
+                "type": "string"
+              }
+            },
+            "required": ["kind"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A committed Git revision.",
+            "properties": {
+              "kind": {
+                "const": "revision",
+                "type": "string"
+              },
+              "rev": {
+                "$ref": "#/$defs/GitRev"
+              }
+            },
+            "required": ["kind", "rev"],
+            "type": "object"
+          }
+        ]
+      },
+      "DisabledLanguageRow": {
+        "additionalProperties": false,
+        "description": "Source language present in non-ignored repository files whose adapter is compiled but disabled.",
+        "properties": {
+          "feature_gate": {
+            "type": "string"
+          },
+          "file_count": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "language": {
+            "type": "string"
+          }
+        },
+        "required": ["language", "feature_gate", "file_count"],
+        "type": "object"
+      },
+      "EntityId": {
+        "description": "Validated non-empty canonical entity slug (`Entity.id`).",
+        "type": "string"
+      },
+      "EntityKey": {
+        "additionalProperties": false,
+        "description": "Stable canonical identifier for an entity across renames and file moves.",
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/EntityId"
+          },
+          "kind": {
+            "$ref": "#/$defs/EntityKind"
+          }
+        },
+        "required": ["kind", "id"],
+        "type": "object"
+      },
+      "EntityKind": {
+        "description": "The 13 canonical entity kinds in AEL.",
+        "enum": [
+          "requirement",
+          "constraint",
+          "invariant",
+          "measure",
+          "component",
+          "interface",
+          "state",
+          "operation",
+          "flow",
+          "config",
+          "decision",
+          "tradeoff",
+          "assumption"
+        ],
+        "type": "string"
+      },
+      "EvidencePrecision": {
+        "description": "Orthogonal precision of direct verifier evidence, independent of declared gaps.",
+        "enum": ["none", "broad_only", "targeted", "mixed"],
+        "type": "string"
+      },
+      "FidelitySample": {
+        "additionalProperties": false,
+        "description": "An unparsed file or import resolution issue.",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": ["integer", "null"]
+          }
+        },
+        "required": ["file", "detail"],
+        "type": "object"
+      },
+      "GitRev": {
+        "description": "Validated non-empty Git revision identifier (never starts with `-`).",
+        "type": "string"
+      },
+      "ImpactChangeStatus": {
+        "description": "Raw Git status of one changed file.",
+        "enum": ["added", "modified", "deleted", "renamed"],
+        "type": "string"
+      },
+      "ImpactEdgeOrigin": {
+        "description": "Origin label for one edge in a changed symbol's evidence chain.",
+        "enum": [
+          "declared_code",
+          "declared_preserves",
+          "declared_satisfies",
+          "declared_verifier",
+          "declared_gap",
+          "declared_decision",
+          "observed_importers",
+          "pin",
+          "component_scope"
+        ],
+        "type": "string"
+      },
+      "ImpactEvidenceChain": {
+        "additionalProperties": false,
+        "description": "Deduplicated evidence chain leading from a changed symbol to one obligation or scope.",
+        "properties": {
+          "edges": {
+            "items": {
+              "$ref": "#/$defs/ImpactEvidenceEdge"
+            },
+            "type": "array"
+          },
+          "statement": {
+            "type": ["string", "null"]
+          },
+          "target": {
+            "type": "string"
+          },
+          "title": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["target", "edges"],
+        "type": "object"
+      },
+      "ImpactEvidenceEdge": {
+        "additionalProperties": false,
+        "description": "One origin-labeled edge in a changed symbol's evidence chain.",
+        "properties": {
+          "detail": {
+            "type": ["string", "null"]
+          },
+          "origin": {
+            "$ref": "#/$defs/ImpactEdgeOrigin"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": ["origin", "target"],
+        "type": "object"
+      },
+      "ImpactFileClass": {
+        "description": "Classification of one changed file.",
+        "enum": ["owned", "unmodeled", "test", "ignored", "spec", "non_source"],
+        "type": "string"
+      },
+      "ImpactFileRow": {
+        "additionalProperties": false,
+        "description": "File-level change classification row.",
+        "properties": {
+          "class": {
+            "$ref": "#/$defs/ImpactFileClass"
+          },
+          "old_path": {
+            "type": ["string", "null"]
+          },
+          "owners": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          },
+          "previous_owners": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/$defs/ImpactChangeStatus"
+          }
+        },
+        "required": ["path", "status", "class"],
+        "type": "object"
+      },
+      "ImpactHonesty": {
+        "additionalProperties": false,
+        "description": "Honesty and degradation notes attached to a [`DiffImpactReport`].",
+        "properties": {
+          "degraded_notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fidelity": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/IndexFidelity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "importers_note": {
+            "type": "string"
+          },
+          "signature_method": {
+            "type": "string"
+          },
+          "spec_state": {
+            "$ref": "#/$defs/ImpactSpecState"
+          }
+        },
+        "required": ["spec_state", "signature_method", "importers_note"],
+        "type": "object"
+      },
+      "ImpactObligation": {
+        "additionalProperties": false,
+        "description": "Head evidence for a claim touched on either side of the diff.",
+        "properties": {
+          "entity": {
+            "$ref": "#/$defs/EntityKey"
+          },
+          "evidence_precision": {
+            "$ref": "#/$defs/EvidencePrecision"
+          },
+          "gap_count": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/$defs/ObligationStatus"
+          },
+          "verifier_count": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["entity", "status", "evidence_precision", "verifier_count", "gap_count"],
+        "type": "object"
+      },
+      "ImpactObligationsSummary": {
+        "additionalProperties": false,
+        "description": "Advisory evidence only. None of these counts participate in the breaking-change verdict.",
+        "properties": {
+          "precision_counts": {
+            "additionalProperties": false,
+            "properties": {
+              "broad_only": {
+                "format": "uint",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mixed": {
+                "format": "uint",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "none": {
+                "format": "uint",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "targeted": {
+                "format": "uint",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "status_counts": {
+            "additionalProperties": false,
+            "properties": {
+              "broad_only": {
+                "format": "uint",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "broken": {
+                "format": "uint",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "gap_declared": {
+                "format": "uint",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "indirect": {
+                "format": "uint",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "linked": {
+                "format": "uint",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "missing": {
+                "format": "uint",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "partial": {
+                "format": "uint",
+                "maximum": 18446744073709551615,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "touched": {
+            "items": {
+              "$ref": "#/$defs/ImpactObligation"
+            },
+            "type": "array"
+          },
+          "uncovered_paths": {
+            "description": "Changed production files without owners or paths with a changed, unanchored symbol.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": ["touched", "status_counts", "precision_counts", "uncovered_paths"],
+        "type": "object"
+      },
+      "ImpactSpecState": {
+        "description": "Spec compilation state observed across the two compared snapshots.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "state": {
+                "const": "both_compiled",
+                "type": "string"
+              }
+            },
+            "required": ["state"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "state": {
+                "const": "added",
+                "type": "string"
+              }
+            },
+            "required": ["state"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "state": {
+                "const": "removed",
+                "type": "string"
+              }
+            },
+            "required": ["state"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "state": {
+                "const": "none",
+                "type": "string"
+              }
+            },
+            "required": ["state"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "base_errors": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "head_errors": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "state": {
+                "const": "partial_compile",
+                "type": "string"
+              }
+            },
+            "required": ["state", "base_errors", "head_errors"],
+            "type": "object"
+          }
+        ]
+      },
+      "ImpactSymbolChange": {
+        "additionalProperties": false,
+        "description": "One changed symbol with evidence chains and import-level consumer summary.",
+        "properties": {
+          "body_changed": {
+            "type": "boolean"
+          },
+          "change": {
+            "$ref": "#/$defs/ImpactSymbolChangeKind"
+          },
+          "component_scope_obligations": {
+            "items": {
+              "$ref": "#/$defs/ImpactEvidenceChain"
+            },
+            "type": "array"
+          },
+          "direct_obligations": {
+            "items": {
+              "$ref": "#/$defs/ImpactEvidenceChain"
+            },
+            "type": "array"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/$defs/ImpactEvidenceEdge"
+            },
+            "type": "array"
+          },
+          "file": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "format": "uint",
+              "maximum": 18446744073709551615,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "observed_importers": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ObservedImportersSummaryDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "old_lines": {
+            "items": {
+              "format": "uint",
+              "maximum": 18446744073709551615,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": ["array", "null"]
+          },
+          "old_path": {
+            "type": ["string", "null"]
+          },
+          "signature_changed": {
+            "type": "boolean"
+          },
+          "symbol": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "symbol",
+          "kind",
+          "change",
+          "signature_changed",
+          "body_changed",
+          "lines"
+        ],
+        "type": "object"
+      },
+      "ImpactSymbolChangeKind": {
+        "description": "Classification of a changed symbol declaration.",
+        "enum": ["added", "deleted", "signature_changed", "body_changed", "ambiguous"],
+        "type": "string"
+      },
+      "ImportEdgeChangeKind": {
+        "description": "Whether an observed import edge was added or removed in the diff.",
+        "enum": ["added", "removed"],
+        "type": "string"
+      },
+      "ImportEdgeDeclaredStatus": {
+        "description": "How an observed import edge relates to declared `uses`/`forbids`.",
+        "enum": ["allowed_uses", "forbidden", "waived", "undeclared", "no_spec"],
+        "type": "string"
+      },
+      "ImportEdgeDelta": {
+        "additionalProperties": false,
+        "description": "Added or removed observed import edge checked against declared `uses`/`forbids`.",
+        "properties": {
+          "change": {
+            "$ref": "#/$defs/ImportEdgeChangeKind"
+          },
+          "declared_status": {
+            "$ref": "#/$defs/ImportEdgeDeclaredStatus"
+          },
+          "from": {
+            "type": "string"
+          },
+          "samples": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": ["from", "to", "change", "declared_status"],
+        "type": "object"
+      },
+      "ImportPrecisionKind": {
+        "description": "Import resolution granularity supported by a language pack without an LSP.",
+        "oneOf": [
+          {
+            "const": "symbol_reexport",
+            "description": "Named symbol imports plus re-export forwarding (e.g. `pub use`, barrels, `__init__.py`).",
+            "type": "string"
+          },
+          {
+            "const": "symbol",
+            "description": "Named symbol or package/class imports without re-export forwarding.",
+            "type": "string"
+          },
+          {
+            "const": "file",
+            "description": "File- or namespace-level import routing.",
+            "type": "string"
+          },
+          {
+            "const": "transitive_include",
+            "description": "Transitive `#include` reachability (C).",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "Declarations and labels only; imports are not resolved.",
+            "type": "string"
+          }
+        ]
+      },
+      "IndexFidelity": {
+        "additionalProperties": false,
+        "description": "Honest accounting of what AEL's AST index covered, could not parse, or could not resolve.",
+        "properties": {
+          "coverage_denominator_note": {
+            "type": "string"
+          },
+          "disabled_languages": {
+            "items": {
+              "$ref": "#/$defs/DisabledLanguageRow"
+            },
+            "type": "array"
+          },
+          "ignored_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "import_resolution": {
+            "$ref": "#/$defs/ResolutionIssueCounts"
+          },
+          "indexed_production_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "indexed_test_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "issue_samples": {
+            "items": {
+              "$ref": "#/$defs/FidelitySample"
+            },
+            "type": "array"
+          },
+          "language_limits": {
+            "items": {
+              "$ref": "#/$defs/ActiveLanguageLimit"
+            },
+            "type": "array"
+          },
+          "lowering_issue_files": {
+            "default": 0,
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lowering_issue_samples": {
+            "items": {
+              "$ref": "#/$defs/FidelitySample"
+            },
+            "type": "array"
+          },
+          "parse_failed_files": {
+            "default": 0,
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "parse_failed_samples": {
+            "items": {
+              "$ref": "#/$defs/FidelitySample"
+            },
+            "type": "array"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "syntax_recovered_files": {
+            "default": 0,
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "syntax_recovered_samples": {
+            "items": {
+              "$ref": "#/$defs/SyntaxRecoverySample"
+            },
+            "type": "array"
+          },
+          "unparsed_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "partial",
+          "scope",
+          "indexed_production_files",
+          "indexed_test_files",
+          "ignored_files",
+          "unparsed_files",
+          "parse_failed_files",
+          "syntax_recovered_files",
+          "lowering_issue_files",
+          "import_resolution",
+          "coverage_denominator_note"
+        ],
+        "type": "object"
+      },
+      "ObligationStatus": {
+        "description": "Exhaustive evidence-linkage status for a touched obligation.",
+        "enum": [
+          "broken",
+          "missing",
+          "gap_declared",
+          "partial",
+          "indirect",
+          "broad_only",
+          "linked"
+        ],
+        "type": "string"
+      },
+      "ObservedImportersSummaryDto": {
+        "additionalProperties": false,
+        "description": "Observed import-level consumers of a queried symbol or file.",
+        "properties": {
+          "availability": {
+            "description": "Import-resolution availability for the target language: `available`, `partial`, or `unsupported`.",
+            "type": ["string", "null"]
+          },
+          "note": {
+            "type": "string"
+          },
+          "production_count": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "samples": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "test_count": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["production_count", "test_count", "note"],
+        "type": "object"
+      },
+      "ResolutionIssueCounts": {
+        "additionalProperties": false,
+        "description": "Deterministic per-snapshot import resolution counts across indexed production files.",
+        "properties": {
+          "ambiguous": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolved_file": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolved_symbol": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unresolved_internal": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unsupported": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "resolved_symbol",
+          "resolved_file",
+          "unresolved_internal",
+          "ambiguous",
+          "truncated",
+          "unsupported"
+        ],
+        "type": "object"
+      },
+      "SyntaxRecoverySample": {
+        "additionalProperties": false,
+        "description": "Summary of one file whose tree-sitter parse reported syntax errors.",
+        "properties": {
+          "error_nodes": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          },
+          "first_error_line": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "intersects_declaration_header": {
+            "type": "boolean"
+          },
+          "missing_nodes": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retained_declarations": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file",
+          "first_error_line",
+          "error_nodes",
+          "missing_nodes",
+          "retained_declarations",
+          "intersects_declaration_header"
+        ],
+        "type": "object"
+      },
+      "UnmodeledChangeKind": {
+        "description": "Reason a changed file or symbol has no spec ownership or direct anchor.",
+        "enum": ["unowned_file", "unanchored_symbol", "no_spec", "model_unavailable"],
+        "type": "string"
+      },
+      "UnmodeledChangeRow": {
+        "additionalProperties": false,
+        "description": "Advisory row for changes without spec ownership or direct anchors (\"unanchored ≠ unaffected\").",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/$defs/UnmodeledChangeKind"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "symbol": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["file", "kind", "reason"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Structured `ael diff --impact` report.",
+    "properties": {
+      "added_import_edges": {
+        "items": {
+          "$ref": "#/$defs/ImportEdgeDelta"
+        },
+        "type": "array"
+      },
+      "base": {
+        "$ref": "#/$defs/GitRev"
+      },
+      "changed_obligations": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ImpactObligationsSummary"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "files": {
+        "items": {
+          "$ref": "#/$defs/ImpactFileRow"
+        },
+        "type": "array"
+      },
+      "has_breaking_changes": {
+        "default": false,
+        "type": "boolean"
+      },
+      "has_broken_anchors": {
+        "default": false,
+        "type": "boolean"
+      },
+      "has_forbidden_edge_additions": {
+        "default": false,
+        "type": "boolean"
+      },
+      "head": {
+        "$ref": "#/$defs/DiffTarget"
+      },
+      "honesty": {
+        "$ref": "#/$defs/ImpactHonesty"
+      },
+      "paths": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "removed_import_edges": {
+        "items": {
+          "$ref": "#/$defs/ImportEdgeDelta"
+        },
+        "type": "array"
+      },
+      "symbols": {
+        "items": {
+          "$ref": "#/$defs/ImpactSymbolChange"
+        },
+        "type": "array"
+      },
+      "unmodeled_changes": {
+        "items": {
+          "$ref": "#/$defs/UnmodeledChangeRow"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "base",
+      "head",
+      "has_forbidden_edge_additions",
+      "has_broken_anchors",
+      "has_breaking_changes",
+      "honesty"
+    ],
+    "title": "DiffImpactReport",
+    "type": "object"
+  },
   "DiffReport": {
     "$defs": {
       "BreakingChange": {

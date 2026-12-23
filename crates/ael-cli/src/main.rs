@@ -35,8 +35,8 @@ use serde_json::Value;
 
 use crate::daemon::client::{ClientError, DaemonPaths, ensure_daemon, stop_existing_daemon};
 use crate::daemon::protocol::{
-    ApiErrorCode, ApiErrorDetail, CliContextRequest, CliContractsRequest, CliDiffRequest,
-    CliHistoryRequest, CliMapRequest, CliPinRequest, CliRefsScanRequest, CliRpc,
+    ApiErrorCode, ApiErrorDetail, CliContextRequest, CliContractsRequest, CliDiffImpactRequest,
+    CliDiffRequest, CliHistoryRequest, CliMapRequest, CliPinRequest, CliRefsScanRequest, CliRpc,
     CliScanJsonlRequest, CliScanRequest, CliShowRequest, DaemonInfo, ScanPath,
 };
 use crate::daemon::{
@@ -408,6 +408,12 @@ enum Commands {
         /// Also write the GitHub comment to FILE (empty for a clean comparison).
         #[arg(long, value_name = "FILE", conflicts_with = "pr_comment")]
         pr_comment_out: Option<PathBuf>,
+        /// Report source/import/test impact across both snapshots (works without `.ael/`).
+        #[arg(long, conflicts_with_all = ["pr_comment", "pr_comment_out"])]
+        impact: bool,
+        /// With `--impact`, restrict to a file or directory prefix (repeatable).
+        #[arg(long = "path", requires = "impact", value_name = "FILE")]
+        paths: Vec<String>,
     },
     /// Stream live architecture check results as the workspace changes.
     Watch(watch::WatchArgs),
@@ -1015,7 +1021,19 @@ fn dispatch(
             json,
             pr_comment,
             pr_comment_out,
+            impact,
+            paths,
         } => {
+            if impact {
+                let request = CliDiffImpactRequest { base, head, paths };
+                let report = call_or_local(root, use_daemon, &request)?;
+                write_report(out, json, false, &report, || {
+                    ael_engine::render_diff_impact_markdown(&report)
+                })?;
+                return Ok(exit_from_bool(
+                    !(fail_on_breaking && report.has_breaking_changes),
+                ));
+            }
             let report = call_or_local(root, use_daemon, &CliDiffRequest { base, head })?;
             if let Some(path) = pr_comment_out {
                 std::fs::write(path, render::pr_comment(&report))?;

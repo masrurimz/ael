@@ -210,6 +210,17 @@ pub enum AnchorPinStatus {
     Drifted,
 }
 
+impl AnchorPinStatus {
+    pub(crate) const fn into_pin_state(self) -> ael_model::PinState {
+        match self {
+            Self::Unavailable => ael_model::PinState::Unavailable,
+            Self::Match => ael_model::PinState::Match,
+            Self::Unpinned => ael_model::PinState::Unpinned,
+            Self::Drifted => ael_model::PinState::SignatureChanged,
+        }
+    }
+}
+
 pub(crate) fn span_visibility(span: &SymbolSpan) -> &'static str {
     if span.is_test() {
         "test"

@@ -27,9 +27,9 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
 use super::protocol::{
-    ApiErrorEnvelope, CliAnchorScanRequest, CliContextRequest, CliContractsRequest, CliDiffRequest,
-    CliHistoryRequest, CliMapRequest, CliPinRequest, CliRefsScanRequest, CliRpc,
-    CliScanJsonlRequest, CliScanRequest, CliShowRequest, DaemonInfo,
+    ApiErrorEnvelope, CliAnchorScanRequest, CliContextRequest, CliContractsRequest,
+    CliDiffImpactRequest, CliDiffRequest, CliHistoryRequest, CliMapRequest, CliPinRequest,
+    CliRefsScanRequest, CliRpc, CliScanJsonlRequest, CliScanRequest, CliShowRequest, DaemonInfo,
 };
 
 type EngineSlot = Arc<Mutex<Option<Engine>>>;
@@ -225,6 +225,10 @@ pub(crate) fn build_uds_router(state: Arc<DaemonState>) -> Router {
         .route(CheckOptions::PATH, post(cli_rpc::<CheckOptions>))
         .route(CliPinRequest::PATH, post(cli_rpc_unit::<CliPinRequest>))
         .route(CliDiffRequest::PATH, post(cli_rpc::<CliDiffRequest>))
+        .route(
+            CliDiffImpactRequest::PATH,
+            post(cli_rpc::<CliDiffImpactRequest>),
+        )
         .route(CliShowRequest::PATH, post(cli_rpc::<CliShowRequest>))
         .route(CliMapRequest::PATH, post(cli_rpc_unit::<CliMapRequest>))
         .route(

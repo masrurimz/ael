@@ -102,6 +102,11 @@ const ENTRIES: &[SchemaEntry] = &[
         generate: || json_schema_for::<crate::ContextEnvelope>(),
     },
     SchemaEntry {
+        name: "DiffImpactReport",
+        cli_command: "ael diff --impact --json",
+        generate: || json_schema_for::<crate::DiffImpactReport>(),
+    },
+    SchemaEntry {
         name: "DiffReport",
         cli_command: "ael diff --json",
         generate: || json_schema_for::<crate::DiffReport>(),
@@ -363,6 +368,7 @@ mod tests {
                 "AnchorScanReport",
                 "CheckReport",
                 "ContextEnvelope",
+                "DiffImpactReport",
                 "DiffReport",
                 "DocReport",
                 "EditContractBatch",
@@ -451,6 +457,12 @@ impl.Bind(ref.component("store")) {
             "DiffReport",
             engine
                 .diff(&base, &DiffTarget::Revision(base.clone()))
+                .unwrap(),
+        );
+        assert_report_schema(
+            "DiffImpactReport",
+            engine
+                .diff_impact(&base, &DiffTarget::Worktree, &[])
                 .unwrap(),
         );
         assert_report_schema("GitState", engine.git_state());

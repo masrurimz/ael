@@ -535,6 +535,16 @@ impl<'a> BoundWorkspace<'a> {
         self.index
     }
 
+    /// BLAKE3 hex digest of the captured bytes for `rel_path`, when present.
+    #[must_use]
+    pub(crate) fn file_content_hash(&self, rel_path: &str) -> Option<String> {
+        let path = normalize_repo_path(rel_path);
+        self.snapshot
+            .bytes
+            .get(path.as_ref())
+            .map(|bytes| crate::drift::pin::blake3_hex(bytes))
+    }
+
     /// Every repository file this workspace reasons about, classified once.
     ///
     /// Precedence: the tree of a historical snapshot if one is bound; otherwise the live repository

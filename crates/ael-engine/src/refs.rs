@@ -339,6 +339,9 @@ fn import_sources(index: &SymbolIndex) -> impl Iterator<Item = (&str, bool, &[Sy
         )
 }
 
+const IMPORT_SCOPE_NOTE: &str = "Import-level only — does not prove runtime invocation, trait/dynamic dispatch, macros, or out-of-repo consumers.";
+const UNSUPPORTED_IMPORT_NOTE: &str = "Import resolution is unsupported for this language pack; results are empty because imports are not resolved, not because no references exist.";
+
 #[derive(Clone)]
 struct ImporterSite {
     source_file: String,
@@ -485,9 +488,7 @@ impl ImporterIndex {
                 production_count: 0,
                 test_count: 0,
                 samples: Vec::new(),
-                note: format!(
-                    "Import resolution is unsupported for this language pack; results are empty because imports are not resolved, not because no references exist.{limits_note}"
-                ),
+                note: format!("{UNSUPPORTED_IMPORT_NOTE}{limits_note}"),
                 availability: Some("unsupported".to_owned()),
             };
         }
@@ -541,7 +542,7 @@ impl ImporterIndex {
         } else {
             Some("available".to_owned())
         };
-        let mut note = "Import-level only — does not prove runtime invocation, trait/dynamic dispatch, macros, or out-of-repo consumers.".to_owned();
+        let mut note = IMPORT_SCOPE_NOTE.to_owned();
         if partial {
             note.push_str(" Resolution issues were observed; counts are a lower bound.");
         }
@@ -764,9 +765,9 @@ pub(crate) fn build_refs_report(
     let import_precision = target_info.import_precision;
     let known_limits = caps.map(|c| c.known_limits).unwrap_or_default();
     let scope_note = if unsupported_language {
-        "Import resolution is unsupported for this language pack; results are empty because imports are not resolved, not because no references exist.".to_owned()
+        UNSUPPORTED_IMPORT_NOTE.to_owned()
     } else {
-        "Import-level only — does not prove runtime invocation, trait/dynamic dispatch, macros, or out-of-repo consumers.".to_owned()
+        IMPORT_SCOPE_NOTE.to_owned()
     };
 
     Ok(RefsScanReport {

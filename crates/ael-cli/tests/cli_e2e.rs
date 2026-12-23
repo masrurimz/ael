@@ -7132,3 +7132,624 @@ fn contract_and_inspect_symbol_targets_match_over_the_uds_daemon() {
     );
     let _ = ael_daemon(root).args(["serve", "--stop"]).output();
 }
+
+fn diff_impact_json(root: &Path, args: &[&str]) -> Value {
+    serde_json::from_str(&ael_stdout(root, args)).expect("valid diff --impact JSON")
+}
+
+fn diff_impact(root: &Path) -> Value {
+    diff_impact_json(root, &["diff", "--impact", "--json"])
+}
+
+fn diff_impact_spec_state(root: &Path) -> String {
+    diff_impact(root)["honesty"]["spec_state"]["state"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn diff_impact_touched_ids(report: &Value) -> Vec<String> {
+    report["changed_obligations"]["touched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["entity"]["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn diff_impact_markdown(root: &Path) -> String {
+    ael_stdout(root, &["diff", "--impact"])
+}
+
+fn diff_impact_symbol_row<'a>(report: &'a Value, suffix: &str) -> &'a Value {
+    report["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["symbol"].as_str().unwrap().ends_with(suffix))
+        .unwrap_or_else(|| panic!("missing symbol `{suffix}` in {report:#}"))
+}
+
+fn diff_impact_governed_repo() -> TestRepo {
+    let mut repo = rust_package_repo("governed", "2021");
+    repo.write(
+        "src/lib.rs",
+        "pub mod consumer;\npub fn alpha() -> i32 { 1 }\npub fn beta() -> i32 { 2 }\n#[cfg(test)] mod t { #[test] fn check_both() { assert_eq!(super::alpha(), 1); } }\n",
+    )
+    .write(
+        "src/consumer.rs",
+        "use crate::alpha;\npub fn use_alpha() -> i32 { alpha() }\n",
+    )
+    .with_kcl_mod("governed", &[])
+    .spec(
+        "system.k",
+        &ael_testkit::kcl(
+            r#"
+ael.Component("core") { title = "Core", statement = "Core." }
+ael.Requirement("valid") { title = "Valid", statement = "Inputs stay valid." }
+ael.Invariant("safe") { title = "Safe", statement = "State stays safe.", scope = [ref.component("core")] }
+ael.Decision("guard") { title = "Guard", statement = "Guard every entry.", rationale = "Safety.", affects = [ref.component("core")] }
+ael.Operation(ref.component("core"), "alpha") {
+    title = "Alpha", statement = "First operation."
+    satisfies = [ref.requirement("valid")]
+    preserves = [ref.invariant("safe")]
+}
+ael.Operation(ref.component("core"), "beta") {
+    title = "Beta", statement = "Second operation."
+    satisfies = [ref.requirement("valid")]
+    preserves = [ref.invariant("safe")]
+}
+impl.Bind(ref.component("core")) { code = [impl.glob("src/**")] }
+impl.Bind(ref.requirement("valid")) {
+    verifiers = [impl.symbol("check_both", purpose = "Checks valid input.")]
+    gaps = [impl.Gap { reason = "Empty inputs untested." }]
+}
+impl.Bind(ref.component("core").operation("alpha")) {
+    code = [impl.symbol("alpha", file = "src/lib.rs")]
+    verifiers = [impl.symbol("check_both", purpose = "Exercises alpha.")]
+}
+impl.Bind(ref.component("core").operation("beta")) {
+    code = [impl.symbol("beta", file = "src/lib.rs")]
+}
+"#,
+        ),
+    );
+    repo.commit("baseline");
+    repo
+}
+
+fn diff_impact_repo() -> TestRepo {
+    let mut repo = rust_package_repo("impact_demo", "2021");
+    repo.write(
+        "src/lib.rs",
+        "pub mod app;\npub mod other;\npub mod storage;\npub mod util;\n",
+    )
+    .write("src/storage.rs", "pub fn read_secret() -> i32 { 1 }\n")
+    .write("src/util.rs", "pub fn helper() -> i32 { 7 }\n")
+    .write("src/app.rs", "pub fn handle() -> i32 { 2 }\n")
+    .write("src/app/extra.rs", "pub fn extra() -> i32 { 5 }\n")
+    .write("src/other.rs", "pub fn work() -> i32 { 9 }\n")
+    .write(
+        "tests/handle.rs",
+        "use impact_demo::app::handle;\n#[test] fn test_handle() { assert_eq!(handle(), 2); }\n",
+    )
+    .with_kcl_mod("impact_demo", &[])
+    .spec(
+        "system.k",
+        &ael_testkit::kcl(
+            r#"
+ael.Component("app") { title = "App", statement = "App.", uses = [ref.component("util")], forbids = [ref.component("storage")] }
+ael.Component("storage") { title = "Storage", statement = "Storage." }
+ael.Component("util") { title = "Util", statement = "Util." }
+ael.Component("other") { title = "Other", statement = "Other." }
+ael.Requirement("req_handle") { title = "Handle", statement = "Handles requests." }
+ael.Requirement("req_other") { title = "Other", statement = "Other work." }
+ael.Invariant("inv_app") { title = "App inv", statement = "Isolated.", scope = [ref.component("app")] }
+ael.Operation(ref.component("app"), "handle") {
+    title = "Handle", statement = "Handles one request."
+    satisfies = [ref.requirement("req_handle")]
+    preserves = [ref.invariant("inv_app")]
+}
+ael.Operation(ref.component("other"), "work") {
+    title = "Work", statement = "Other work."
+    satisfies = [ref.requirement("req_other")]
+}
+impl.Bind(ref.component("app")) { code = [impl.file("src/app.rs"), impl.glob("src/app/**")] }
+impl.Bind(ref.component("storage")) { code = [impl.file("src/storage.rs")] }
+impl.Bind(ref.component("util")) { code = [impl.file("src/util.rs")] }
+impl.Bind(ref.component("other")) { code = [impl.file("src/other.rs")] }
+impl.Bind(ref.requirement("req_handle")) { verifiers = [impl.symbol("test_handle")] }
+impl.Bind(ref.component("app").operation("handle")) {
+    code = [impl.symbol("handle", file = "src/app.rs")]
+    verifiers = [impl.symbol("test_handle")]
+}
+impl.Bind(ref.component("other").operation("work")) { code = [impl.symbol("work", file = "src/other.rs")] }
+"#,
+        ),
+    );
+    repo.commit("baseline");
+    repo
+}
+
+#[test]
+fn diff_impact_distinguishes_annotations_from_function_bodies() {
+    let mut repo = TestRepo::new();
+    repo.write(
+        "price.py",
+        "def price(x: int,   count: int) -> int:\n    return count\n",
+    );
+    repo.commit("baseline");
+    for (body, changed) in [("count", false), ("count + 1", true)] {
+        repo.write(
+            "price.py",
+            &format!("def price(x: str,   count: int) -> int:\n    return {body}\n"),
+        );
+        let report = diff_impact(repo.root());
+        let price = diff_impact_symbol_row(&report, "::price");
+        assert_eq!(price["signature_changed"], true);
+        assert_eq!(price["body_changed"], changed);
+    }
+}
+
+#[test]
+fn diff_impact_detects_changes_to_the_setter_of_a_merged_property() {
+    let mut repo = TestRepo::new();
+    let source = r#"class Foo:
+    @property
+    def val(self):
+        return self._v
+
+    @val.setter
+    def val(self, v):
+        self._v = v
+"#;
+    repo.write("foo.py", source);
+    repo.commit("baseline");
+    repo.write("foo.py", &source.replace(" = v", " = v + 1"));
+    let report = diff_impact(repo.root());
+    assert_eq!(
+        diff_impact_symbol_row(&report, "::Foo::val")["body_changed"],
+        true
+    );
+}
+
+#[test]
+fn diff_impact_pairs_exact_moves_but_not_shared_boilerplate() {
+    let mut repo = rust_package_repo("moves", "2021");
+    let source =
+        "// Copyright Sample\n// SPDX-License-Identifier: MIT\n\npub fn charge_card() {}\n";
+    repo.write("src/billing.rs", source)
+        .write("src/stable.rs", "pub fn stable() {}\n");
+    let base = repo.commit("baseline");
+    repo.remove("src/billing.rs");
+    repo.write("src/chart.rs", &source.replace("charge_card", "draw_chart"));
+    fs::rename(
+        repo.root().join("src/stable.rs"),
+        repo.root().join("src/moved.rs"),
+    )
+    .unwrap();
+
+    let worktree = diff_impact(repo.root());
+    let head = repo.commit("move stable and replace billing with chart");
+    let committed = diff_impact_json(
+        repo.root(),
+        &["diff", "--impact", "--base", &base, &head, "--json"],
+    );
+    for report in [worktree, committed] {
+        let files = report["files"].as_array().unwrap();
+        let file = |path: &str| files.iter().find(|f| f["path"] == path).unwrap();
+        assert_eq!(file("src/moved.rs")["status"], "renamed");
+        assert_eq!(file("src/moved.rs")["old_path"], "src/stable.rs");
+        assert_eq!(file("src/chart.rs")["status"], "added");
+        assert_eq!(file("src/billing.rs")["status"], "deleted");
+    }
+}
+
+#[test]
+fn diff_impact_classifies_edits_edges_renames_and_daemon_parity() {
+    let repo = diff_impact_repo();
+
+    // Body-only vs signature-only vs deleted vs verifier-only edits.
+    repo.write("src/app.rs", "pub fn handle() -> i32 { 22 }\n");
+    let body = assert_scan_daemon_parity(repo.root(), &["diff", "--impact", "--json"]);
+    assert_eq!(
+        diff_impact_symbol_row(&body, "::handle")["change"],
+        "body_changed"
+    );
+
+    let ids = diff_impact_touched_ids(&body);
+    assert!(
+        ids.iter().any(|id| id == "req_handle")
+            && ids.iter().any(|id| id == "app::handle")
+            && !ids.iter().any(|id| id == "req_other")
+    );
+
+    repo.write("src/app.rs", "pub fn handle(_x: i32) -> i32 { 2 }\n");
+    let sig = diff_impact(repo.root());
+    assert_eq!(
+        diff_impact_symbol_row(&sig, "::handle")["change"],
+        "signature_changed"
+    );
+    assert_eq!(
+        diff_impact_symbol_row(&sig, "::handle")["body_changed"],
+        false
+    );
+
+    repo.write("src/app.rs", "");
+    let deleted = diff_impact(repo.root());
+    assert_eq!(
+        diff_impact_symbol_row(&deleted, "::handle")["change"],
+        "deleted"
+    );
+    assert_eq!(deleted["has_broken_anchors"], true);
+
+    repo.git(&["checkout", "--", "src/app.rs"]);
+    repo.write(
+        "tests/handle.rs",
+        "use impact_demo::app::handle;\n#[test] fn test_handle() { assert_eq!(handle(), 2); assert!(true); }\n",
+    );
+    let verifier = diff_impact(repo.root());
+    assert!(
+        diff_impact_symbol_row(&verifier, "::test_handle")["direct_obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["target"] == "requirement.req_handle")
+    );
+
+    // Added forbidden vs allowed import edges, `--fail-on-breaking`, and `--path` filter.
+    repo.git(&["checkout", "--", "tests/handle.rs"]);
+    repo.write(
+        "src/app.rs",
+        "use crate::storage::read_secret;\nuse crate::util::helper;\npub fn handle() -> i32 { read_secret() + helper() }\n",
+    );
+    repo.write("src/other.rs", "pub fn work() -> i32 { 99 }\n");
+    let edges = diff_impact(repo.root());
+    assert_eq!(edges["has_forbidden_edge_additions"], true);
+    assert_eq!(edges["has_breaking_changes"], true);
+    assert_eq!(
+        run_ael(repo.root(), &["diff", "--impact", "--fail-on-breaking"])
+            .status
+            .code(),
+        Some(1)
+    );
+    let scoped = diff_impact_json(
+        repo.root(),
+        &["diff", "--impact", "--path", "src/app.rs", "--json"],
+    );
+    assert_eq!(scoped["files"].as_array().unwrap().len(), 1);
+
+    // Git rename detection & unmodeled changes remain advisory under `--fail-on-breaking`.
+    repo.git(&["reset", "--hard", "HEAD"]);
+    repo.git(&["mv", "src/app/extra.rs", "src/app/renamed.rs"]);
+    repo.write("src/unowned.rs", "pub fn loose() -> i32 { 1 }\n");
+    let renamed = diff_impact(repo.root());
+    assert!(
+        renamed["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["status"] == "renamed")
+    );
+    assert_eq!(
+        run_ael(repo.root(), &["diff", "--impact", "--fail-on-breaking"])
+            .status
+            .code(),
+        Some(0)
+    );
+
+    // Markdown deduplicates component-scope obligations across multiple changed symbols.
+    let md_repo = diff_impact_governed_repo();
+    md_repo.write(
+        "src/lib.rs",
+        "pub mod consumer;\npub fn alpha() -> i32 { 10 }\npub fn beta() -> i32 { 20 }\n#[cfg(test)] mod t { #[test] fn check_both() { assert_eq!(super::alpha(), 10); } }\n",
+    );
+    let md = diff_impact_markdown(md_repo.root());
+    assert!(md.contains("## Component scope obligations ("), "{md}");
+    assert_eq!(md.matches("- `invariant.safe`:").count(), 1, "{md}");
+}
+
+#[test]
+fn diff_impact_handles_all_four_spec_states_and_waived_barrel_edges() {
+    // 1. Cold start (none) -> 2. Added -> 3. Removed.
+    let mut cold = rust_package_repo("states", "2021");
+    cold.write("src/lib.rs", "pub fn alpha() -> i32 { 1 }\n");
+    cold.commit("base");
+    cold.write("src/lib.rs", "pub fn alpha() -> i32 { 2 }\n");
+    assert_eq!(diff_impact_spec_state(cold.root()), "none");
+    cold.with_kcl_mod("states", &[]).spec(
+        "system.k",
+        &ael_testkit::kcl(
+            "ael.Component(\"core\") { title = \"Core\", statement = \"Core.\" }\nimpl.Bind(ref.component(\"core\")) { code = [impl.glob(\"src/**\")] }\n",
+        ),
+    );
+    assert_eq!(diff_impact_spec_state(cold.root()), "added");
+    cold.commit("with spec");
+    fs::remove_dir_all(cold.root().join(".ael")).unwrap();
+    assert_eq!(diff_impact_spec_state(cold.root()), "removed");
+
+    // 4. Partial compile error degrades gracefully.
+    let partial = diff_impact_repo();
+    partial
+        .write("src/app.rs", "pub fn handle() -> i32 { 22 }\n")
+        .spec(
+            "bad.k",
+            "import ael\nael.Component(\"x\") { bad_field = true }\n",
+        );
+    let p = diff_impact(partial.root());
+    assert_eq!(p["honesty"]["spec_state"]["state"], "partial_compile");
+    assert!(
+        !p["honesty"]["spec_state"]["head_errors"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Waived forbidden edge via TS barrel redirection stays non-breaking.
+    let mut ts = TestRepo::new();
+    ts.with_kcl_mod("barrel", &[])
+        .write(
+            "src/helper.ts",
+            "export function value(): number { return 1; }\n",
+        )
+        .write(
+            "src/storage/one.ts",
+            "export function value(): number { return 2; }\n",
+        )
+        .write(
+            "src/barrel.ts",
+            "export { value } from './helper';\n",
+        )
+        .write(
+            "src/app.ts",
+            "import { value } from './barrel';\nexport const v = value();\n",
+        )
+        .spec(
+            "system.k",
+            &ael_testkit::kcl(
+                r#"
+ael.Component("app") { title = "App", statement = "App.", uses = [ref.component("util")], forbids = [ref.component("storage")] }
+ael.Component("util") { title = "Util", statement = "Util." }
+ael.Component("storage") { title = "Storage", statement = "Storage." }
+impl.Bind(ref.component("app")) { code = [impl.file("src/app.ts")] }
+impl.Bind(ref.component("util")) { code = [impl.file("src/barrel.ts"), impl.file("src/helper.ts")] }
+impl.Bind(ref.component("storage")) { code = [impl.file("src/storage/one.ts")] }
+"#,
+            ),
+        );
+    ts.commit("base");
+    ts.write("src/barrel.ts", "export { value } from './storage/one';\n")
+        .spec(
+            "changes/waive.k",
+            "import ael.change\nimport ael.ref\nchange.Change(\"waive\") { title = \"Waive\", statement = \"Temp.\", rationale = \"Test.\", base = \"HEAD\", waivers = [change.Waiver { rule = \"arch/forbidden-dep\", scope = [ref.component(\"app\")], reason = \"Test\" }] }\n",
+        );
+    let waived = diff_impact(ts.root());
+    assert!(
+        waived["added_import_edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["from"] == "component.app"
+                && e["to"] == "component.storage"
+                && e["declared_status"] == "waived")
+    );
+    assert_eq!(waived["has_breaking_changes"], false);
+}
+
+#[test]
+fn diff_impact_keeps_obligations_and_uncovered_paths_advisory() {
+    let mut repo = diff_impact_governed_repo();
+    repo.write(
+        "src/lib.rs",
+        "pub mod consumer;\npub fn alpha() -> i32 { 9 }\npub fn beta() -> i32 { 2 }\n#[cfg(test)] mod t { #[test] fn check_both() { assert_eq!(super::alpha(), 1); } }\n",
+    )
+    .write("loose.rs", "pub fn loose() {}");
+    let report = diff_impact(repo.root());
+    let summary = &report["changed_obligations"];
+    let rows = summary["touched"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["entity"]["id"] == "core::alpha"));
+    assert!(!rows.iter().any(|r| r["entity"]["id"] == "core::beta"));
+    for count in ["status_counts", "precision_counts"] {
+        assert_eq!(
+            summary[count]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|n| n.as_u64().unwrap())
+                .sum::<u64>(),
+            rows.len() as u64
+        );
+    }
+    assert_eq!(summary["uncovered_paths"], serde_json::json!(["loose.rs"]));
+    let scoped = diff_impact_json(
+        repo.root(),
+        &["diff", "--impact", "--path", "src/lib.rs", "--json"],
+    );
+    assert_eq!(
+        scoped["changed_obligations"]["uncovered_paths"],
+        serde_json::json!([])
+    );
+    let rev = repo.commit("body and loose file");
+    repo.write("src/lib.rs", "pub fn unrelated() {}");
+    let committed = diff_impact_json(
+        repo.root(),
+        &["diff", "--impact", "--base", "HEAD~1", &rev, "--json"],
+    );
+    assert_eq!(committed["changed_obligations"], *summary);
+}
+
+#[test]
+fn diff_impact_pairs_renamed_paths_before_intersecting_symbol_lines() {
+    let repo = diff_impact_governed_repo();
+    repo.git(&["mv", "src/lib.rs", "src/moved.rs"]);
+    let report = diff_impact(repo.root());
+    assert_eq!(report["files"][0]["status"], "renamed");
+    assert!(
+        report["changed_obligations"]["touched"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn diff_impact_seeds_only_the_edited_label_body_in_a_shared_file() {
+    let mut repo = diff_impact_governed_repo();
+    let spec = std::fs::read_to_string(repo.root().join(".ael/system.k")).unwrap();
+    repo.spec(
+        "system.k",
+        &spec
+            .replace(
+                "impl.symbol(\"alpha\", file = \"src/lib.rs\")",
+                "impl.label(\"alpha\")",
+            )
+            .replace(
+                "impl.symbol(\"beta\", file = \"src/lib.rs\")",
+                "impl.label(\"beta\")",
+            ),
+    );
+    let source = "pub fn first() -> i32 {\n    // @ael-label alpha\n    1\n}\npub fn second() -> i32 {\n    // @ael-label beta\n    2\n}\n#[test] fn check_both() {}\n";
+    repo.write("src/lib.rs", source);
+    repo.commit("two labeled bodies");
+    repo.write("src/lib.rs", &source.replace("    1", "    3"));
+    let ids = diff_impact_touched_ids(&diff_impact(repo.root()));
+    assert!(ids.iter().any(|id| id == "core::alpha"), "{ids:?}");
+    assert!(!ids.iter().any(|id| id == "core::beta"), "{ids:?}");
+}
+
+#[test]
+fn diff_impact_ignores_spec_line_shifts_but_keeps_statement_edits() {
+    let repo = diff_impact_governed_repo();
+    let spec = std::fs::read_to_string(repo.root().join(".ael/system.k")).unwrap();
+    repo.spec("system.k", &format!("# Shift source lines\n{spec}"));
+    let report = diff_impact(repo.root());
+    assert!(
+        report["changed_obligations"]["touched"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    repo.spec(
+        "system.k",
+        &format!(
+            "# Shift source lines\n{}",
+            spec.replace("First operation.", "First updated.")
+        ),
+    );
+    let ids = diff_impact_touched_ids(&diff_impact(repo.root()));
+    assert!(ids.iter().any(|id| id == "core::alpha"), "{ids:?}");
+    assert!(!ids.iter().any(|id| id == "core::beta"), "{ids:?}");
+}
+
+#[test]
+fn diff_impact_markdown_deduplicates_component_obligations_and_importers_note() {
+    let mut repo = rust_package_repo("compact_impact", "2024");
+    repo.with_kcl_mod("compact_impact", &[])
+        .write(
+            "src/lib.rs",
+            "pub fn alpha() -> i32 { 1 }\npub fn beta() -> i32 { 2 }\npub fn gamma() -> i32 { 3 }\n",
+        )
+        .spec(
+            "system.k",
+            &ael_testkit::kcl(
+                r#"
+ael.Component("core") { title = "Core", statement = "Core component." }
+ael.Invariant("positive") { title = "Positive", statement = "Always positive.", scope = [ref.component("core")] }
+impl.Bind(ref.component("core")) { code = [impl.glob("src/**")] }
+impl.Bind(ref.invariant("positive")) {
+    gaps = [impl.Gap { reason = "Multi-sentence gap detail omitted from compact chains." }]
+}
+"#,
+            ),
+        );
+    assert!(run_ael(repo.root(), &["pin"]).status.success());
+    repo.commit("initial");
+    repo.write(
+        "src/lib.rs",
+        "pub fn alpha() -> i32 { 10 }\npub fn beta() -> i32 { 20 }\npub fn gamma() -> i32 { 30 }\n",
+    );
+
+    let md = diff_impact_markdown(repo.root());
+    assert!(
+        md.contains("## Component scope obligations (2 unique)"),
+        "{md}"
+    );
+    assert_eq!(md.matches("- `invariant.positive`:").count(), 1, "{md}");
+    assert!(!md.contains("Multi-sentence gap detail omitted"), "{md}");
+    assert_eq!(
+        md.to_ascii_lowercase().matches("import-level only").count(),
+        1,
+        "{md}"
+    );
+    assert_eq!(md.matches("[unanchoredsymbol]").count(), 1, "{md}");
+    assert!(md.contains("(3 symbols:"), "{md}");
+}
+
+#[test]
+fn diff_impact_markdown_deduplicates_direct_obligations_for_shared_operation() {
+    let mut repo = rust_package_repo("shared_operation", "2024");
+    repo.with_kcl_mod("shared_operation", &[])
+        .write(
+            "src/lib.rs",
+            "pub fn alpha() -> i32 { 1 }\npub fn beta() -> i32 { 2 }\npub fn gamma() -> i32 { 3 }\n",
+        )
+        .write(
+            "tests/search.rs",
+            "#[test]\nfn check_search() { assert_eq!(1, 1); }\n",
+        )
+        .spec(
+            "system.k",
+            &ael_testkit::kcl(
+                r#"
+ael.Component("core") { title = "Core", statement = "Core component." }
+ael.Operation(ref.component("core"), "execute_search") {
+    title = "Execute search"
+    statement = "Runs a search."
+    preserves = [ref.invariant("bounded")]
+}
+ael.Invariant("bounded") {
+    title = "Bounded"
+    statement = "Search stays bounded."
+    scope = [ref.component("core")]
+}
+impl.Bind(ref.component("core")) { code = [impl.glob("src/**")] }
+impl.Bind(ref.component("core").operation("execute_search")) {
+    code = [
+        impl.symbol("alpha", file = "src/lib.rs"),
+        impl.symbol("beta", file = "src/lib.rs"),
+        impl.symbol("gamma", file = "src/lib.rs"),
+    ]
+    verifiers = [impl.symbol("check_search", file = "tests/search.rs", purpose = "Verifies search behavior.")]
+    gaps = [impl.Gap { reason = "First sentence of gap essay. Second sentence adds detail." }]
+}
+"#,
+            ),
+        );
+    assert!(run_ael(repo.root(), &["pin"]).status.success());
+    repo.commit("initial");
+    repo.write(
+        "src/lib.rs",
+        "pub fn alpha() -> i32 { 10 }\npub fn beta() -> i32 { 20 }\npub fn gamma() -> i32 { 30 }\n",
+    );
+
+    let md = diff_impact_markdown(repo.root());
+    assert!(
+        md.contains("## Direct obligations (1 unique)"),
+        "expected one deduplicated direct obligation: {md}"
+    );
+    assert_eq!(
+        md.matches("- `operation.core::execute_search`:").count(),
+        1,
+        "{md}"
+    );
+    assert_eq!(
+        md.matches("- Direct obligations: `operation.core::execute_search`")
+            .count(),
+        3,
+        "{md}"
+    );
+    assert_eq!(md.matches("Verifies search behavior.").count(), 1, "{md}");
+    assert!(!md.contains("First sentence of gap essay."), "{md}");
+    assert!(!md.contains("Second sentence adds detail."), "{md}");
+}

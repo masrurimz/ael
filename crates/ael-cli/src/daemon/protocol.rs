@@ -4,9 +4,9 @@ use std::{fmt, path::PathBuf};
 
 use ael_engine::schema::RenderedContext;
 use ael_engine::{
-    CheckOptions, CheckReport, ContextScope, DiffReport, DiffTarget, EditContractBatch, Engine,
-    EngineResult, GitRev, HistoryBatch, MapReport, PinReport, RepoScan, ScanOptions, ShowQuery,
-    ShowReport, SnippetOptions, VetOptions, VetReport,
+    CheckOptions, CheckReport, ContextScope, DiffImpactReport, DiffReport, DiffTarget,
+    EditContractBatch, Engine, EngineResult, GitRev, HistoryBatch, MapReport, PinReport, RepoScan,
+    ScanOptions, ShowQuery, ShowReport, SnippetOptions, VetOptions, VetReport,
 };
 use ael_model::EntityKind;
 use clap::Args;
@@ -157,6 +157,28 @@ impl CliRpc for CliDiffRequest {
             .clone()
             .map_or(DiffTarget::Worktree, DiffTarget::Revision);
         engine.diff(&self.base, &head)
+    }
+}
+
+/// Request body for `POST /_cli/diff_impact`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct CliDiffImpactRequest {
+    pub(crate) base: GitRev,
+    pub(crate) head: Option<GitRev>,
+    #[serde(default)]
+    pub(crate) paths: Vec<String>,
+}
+
+impl CliRpc for CliDiffImpactRequest {
+    const PATH: &'static str = "/_cli/diff_impact";
+    type Response = DiffImpactReport;
+
+    fn evaluate(&self, engine: &mut Engine) -> EngineResult<DiffImpactReport> {
+        let head = self
+            .head
+            .clone()
+            .map_or(DiffTarget::Worktree, DiffTarget::Revision);
+        engine.diff_impact(&self.base, &head, &self.paths)
     }
 }
 

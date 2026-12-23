@@ -428,7 +428,7 @@ fn unowned_asset(file: &str, prefix: &str) -> Diagnostic {
 }
 
 #[derive(Default)]
-struct MixedFileCache {
+pub(crate) struct MixedFileCache {
     max_line: Option<usize>,
     loaded: bool,
     declarations: Option<Vec<MixedDeclaration>>,
@@ -440,11 +440,22 @@ struct MixedDeclaration {
 }
 
 impl<'a> BoundWorkspace<'a> {
-    fn attribute_mixed_import(
+    pub(crate) fn attribute_mixed_import(
         &self,
         file: &str,
         span: &SymbolSpan,
         all_owners: &BTreeSet<&'a EntityKey>,
+        cache: &mut MixedFileCache,
+    ) -> (BTreeSet<&'a EntityKey>, bool) {
+        self.attribute_mixed_import_with_bytes(file, span, all_owners, None, cache)
+    }
+
+    pub(crate) fn attribute_mixed_import_with_bytes(
+        &self,
+        file: &str,
+        span: &SymbolSpan,
+        all_owners: &BTreeSet<&'a EntityKey>,
+        source_bytes: Option<&[u8]>,
         cache: &mut MixedFileCache,
     ) -> (BTreeSet<&'a EntityKey>, bool) {
         // 1. Scoped imports attribute strictly to the narrowest enclosing production declaration.
@@ -501,7 +512,7 @@ impl<'a> BoundWorkspace<'a> {
         };
         if !cache.loaded {
             cache.loaded = true;
-            cache.declarations = self.load_mixed_declarations(file);
+            cache.declarations = self.load_mixed_declarations(file, source_bytes);
         }
         let Some(declarations) = cache.declarations.as_ref() else {
             return (self.mixed_default_fallback(file, all_owners), true);
@@ -568,10 +579,22 @@ impl<'a> BoundWorkspace<'a> {
         (!names.is_empty()).then_some(names)
     }
 
-    fn load_mixed_declarations(&self, file: &str) -> Option<Vec<MixedDeclaration>> {
-        let root = self.repo_root()?;
-        let bytes = std::fs::read(root.join(file)).ok()?;
-        let source = String::from_utf8(bytes).ok()?;
+    fn load_mixed_declarations(
+        &self,
+        file: &str,
+        source_bytes: Option<&[u8]>,
+    ) -> Option<Vec<MixedDeclaration>> {
+        let owned;
+        let bytes = if let Some(bytes) = source_bytes {
+            bytes
+        } else if let Some(bytes) = self.snapshot.bytes.get(file) {
+            bytes.as_slice()
+        } else {
+            let root = self.repo_root()?;
+            owned = std::fs::read(root.join(file)).ok()?;
+            owned.as_slice()
+        };
+        let source = std::str::from_utf8(bytes).ok()?;
         let decls: Vec<SymbolSpan> = self
             .index()
             .file(file)
@@ -584,7 +607,7 @@ impl<'a> BoundWorkspace<'a> {
         }
         let ranges: Vec<_> = decls.iter().map(|decl| decl.span).collect();
         let mut reach =
-            ael_ast::declaration_identifiers(self.index().registry(), file, &source, &ranges)?;
+            ael_ast::declaration_identifiers(self.index().registry(), file, source, &ranges)?;
         let names: Vec<String> = decls.iter().map(|decl| decl.name.clone()).collect();
         let mut to_add = Vec::new();
         loop {

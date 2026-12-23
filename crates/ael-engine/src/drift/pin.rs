@@ -884,14 +884,6 @@ impl BoundWorkspace<'_> {
             .map(|content_hash| PinnedFile { content_hash })
     }
 
-    pub(crate) fn file_content_hash(&self, rel_path: &str) -> Option<String> {
-        let path = ael_ast::RepoPath::new(rel_path);
-        self.snapshot
-            .bytes
-            .get(path.as_str())
-            .map(|bytes| blake3_hex(bytes))
-    }
-
     pub(crate) fn live_pins(&self, scheme: u32) -> PinProjection {
         self.project_pins(scheme, |_, path| {
             Ok::<_, std::convert::Infallible>(self.pin_file_entry(path))
