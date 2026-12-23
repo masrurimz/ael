@@ -27,7 +27,7 @@ mod native {
     use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
     use std::path::{Component, Path, PathBuf};
 
-    use ael_model::{Change, Graph, IndexSettings, PackId, Workspace};
+    use ael_model::{Change, Graph, IndexSettings, PackId, Workspace, WorkspaceContext};
     use serde::{Deserialize, Serialize};
     use tempfile::TempDir;
     use walkdir::WalkDir;
@@ -39,7 +39,7 @@ mod native {
     use crate::layout::{KclManifest, WorkspaceLayout, reject_symlinks_under};
 
     // Bump whenever evaluation semantics or the private wire representation change.
-    const FORMAT: &[u8] = b"ael-kcl-workspace-v5";
+    const FORMAT: &[u8] = b"ael-kcl-workspace-v6";
 
     pub(crate) fn load(ael_dir: &Path) -> anyhow::Result<Workspace> {
         if let Some(workspace) = load_portable(ael_dir) {
@@ -330,6 +330,8 @@ mod native {
 
     #[derive(Serialize, Deserialize)]
     struct CachedWorkspace<'a> {
+        #[serde(default)]
+        context: Cow<'a, WorkspaceContext>,
         graph: Cow<'a, Graph>,
         changes: Vec<CachedChange<'a>>,
         packs: Cow<'a, BTreeSet<PackId>>,
@@ -372,6 +374,7 @@ mod native {
         }
         let wire: CachedWorkspace<'_> = serde_json::from_slice(payload).ok()?;
         Some(Workspace {
+            context: wire.context.into_owned(),
             graph: wire.graph.into_owned(),
             active_changes: wire
                 .changes
@@ -389,6 +392,7 @@ mod native {
 
     fn write_entry(path: &Path, key: &str, workspace: &Workspace) -> anyhow::Result<()> {
         let wire = CachedWorkspace {
+            context: Cow::Borrowed(&workspace.context),
             graph: Cow::Borrowed(&workspace.graph),
             changes: workspace
                 .active_changes

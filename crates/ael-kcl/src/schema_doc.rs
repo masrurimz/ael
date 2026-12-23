@@ -377,7 +377,7 @@ impl OntologyReference {
         let mut out = String::new();
         out.push_str("# AEL ontology schema index\n");
         out.push_str(
-            "\nUse `ael doc <Topic>` (or multiple topics) for compact KCL templates, or pass `--full` for field tables and examples. All 13 core entities inherit `Documented` (`statement` required, `description`, `rationale`).\n",
+            "\nUse `ael doc <Topic>` for compact KCL templates or `--full` for tables and examples. Context and core entities inherit `Documented`.\n",
         );
 
         for module in &self.modules {
@@ -996,7 +996,7 @@ fn module_leaf(module: &str) -> &str {
 fn is_core_ael_module(module: &str) -> bool {
     matches!(
         module,
-        "ael.base" | "ael.intent" | "ael.arch" | "ael.behavior" | "ael.reasoning"
+        "ael.base" | "ael.context" | "ael.intent" | "ael.arch" | "ael.behavior" | "ael.reasoning"
     )
 }
 
@@ -1016,8 +1016,8 @@ fn module_matches_qualifier(module: &str, qualifier: &str) -> bool {
     {
         return true;
     }
-    // Core ontology files (`base.k`, `intent.k`, `arch.k`, `behavior.k`, `reasoning.k`) are all
-    // imported via `import ael`, so `ael.Component` / `ael.Visibility` should match them.
+    // Core ontology files (`base.k`, `context.k`, `intent.k`, `arch.k`, `behavior.k`, `reasoning.k`)
+    // are all imported via `import ael`, so `ael.Component` / `ael.System` should match them.
     is_core_ael_module(module) && qualifier.eq_ignore_ascii_case("ael")
 }
 

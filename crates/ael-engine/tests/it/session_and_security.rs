@@ -1306,10 +1306,10 @@ impl.Bind(ref.component("gateway")) { code = [impl.glob("src/gateway.rs")] }
 #[test]
 fn guide_kcl_blocks_compile_and_pass_strict_check_with_negative_extension_check() {
     let blocks = extract_fenced_kcl_blocks(AUTHORING);
-    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks.len(), 4);
     let settlement = "#[test]\nfn rejects_unbalanced_entry() {}\n";
 
-    // 1. All three authoring.md blocks in one hermetic workspace with the files they name.
+    // 1. All four authoring.md blocks in one hermetic workspace with the files they name.
     let mut repo = spec_repo(
         "guide_authoring",
         &kcl(ACCOUNTS_SPEC),
@@ -1320,9 +1320,10 @@ fn guide_kcl_blocks_compile_and_pass_strict_check_with_negative_extension_check(
             ("tests/settlement.rs", settlement),
         ],
     );
-    repo.spec("ledger/ledger.k", &blocks[0])
-        .spec("ext/endpoint.k", &blocks[1])
-        .spec("api/endpoints.k", &blocks[2]);
+    repo.spec("context.k", &blocks[0])
+        .spec("ledger/ledger.k", &blocks[1])
+        .spec("ext/endpoint.k", &blocks[2])
+        .spec("api/endpoints.k", &blocks[3]);
     repo.commit("init authoring guide workspace");
     let mut pinned = engine(&repo);
     pinned.pin().expect("authoring guide blocks");
@@ -1336,7 +1337,7 @@ fn guide_kcl_blocks_compile_and_pass_strict_check_with_negative_extension_check(
         &kcl(API_SPEC),
         &[("src/api/http.rs", "pub fn put_entry() {}\n")],
     );
-    negative.spec("ext/endpoint.k", &blocks[1]).spec(
+    negative.spec("ext/endpoint.k", &blocks[2]).spec(
         "api/bad_endpoint.k",
         r#"import ael.ref
 import ext

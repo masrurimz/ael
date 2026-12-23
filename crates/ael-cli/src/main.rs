@@ -303,8 +303,8 @@ enum Commands {
     /// Read agent workflows or manage project skills.
     #[command(subcommand)]
     Skill(skill::Command),
-    /// Print the system map: each component's ownership, forbids and statement, then the rules
-    /// that apply across the system.
+    /// Print the system map: workspace Context (`ael.System` and `ael.Term`), each component's
+    /// ownership, forbids and statement, then the rules that apply across the system.
     ///
     /// The header says whether `.ael/ael.pins` is present; the map does not check it. The map
     /// ends with the commands to run next. It reads the spec only, never the code.

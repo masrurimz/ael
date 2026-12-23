@@ -22,6 +22,7 @@ pub const KCL_EDITION: &str = "v0.13.3";
 pub const ONTOLOGY_FILES: &[(&str, &str)] = &[
     ("kcl.mod", include_str!("../../../schema/ael/kcl.mod")),
     ("base.k", include_str!("../../../schema/ael/base.k")),
+    ("context.k", include_str!("../../../schema/ael/context.k")),
     ("intent.k", include_str!("../../../schema/ael/intent.k")),
     ("arch.k", include_str!("../../../schema/ael/arch.k")),
     ("behavior.k", include_str!("../../../schema/ael/behavior.k")),

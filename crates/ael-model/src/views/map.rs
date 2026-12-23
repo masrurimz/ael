@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::reference_ids;
+use crate::context::{SystemContext, Term, WorkspaceContext};
+use crate::diagnostics::SourceLoc;
 use crate::entity::{
     ComponentSpec, ConfigGate, Effect, EffectSpec, Entity, EntityBody, EntityKey, EntityKind,
     EntityLayer,
@@ -141,13 +143,119 @@ impl MapFacets {
     }
 }
 
-/// The system map: components with what they own and forbid, then the rules across them.
+/// System framing (`ael.System`) projected into [`MapReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MapSystem {
+    pub title: String,
+    pub statement: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loc: Option<SourceLoc>,
+}
+
+impl MapSystem {
+    fn from_context(system: &SystemContext) -> Self {
+        Self {
+            title: one_line(&system.title),
+            statement: one_line(&system.statement),
+            description: system
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            rationale: system
+                .rationale
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            loc: system.loc.clone(),
+        }
+    }
+}
+
+/// Canonical domain concept (`ael.Term`) projected into [`MapReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MapTerm {
+    pub title: String,
+    pub statement: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avoid: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loc: Option<SourceLoc>,
+}
+
+impl MapTerm {
+    fn from_context(term: &Term) -> Self {
+        Self {
+            title: one_line(&term.title),
+            statement: one_line(&term.statement),
+            description: term
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            rationale: term
+                .rationale
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            avoid: term.avoid.iter().map(|entry| one_line(entry)).collect(),
+            loc: term.loc.clone(),
+        }
+    }
+}
+
+/// Optional workspace Context (`ael.System` and `ael.Term`) preceding the four facets.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MapContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<MapSystem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<MapTerm>,
+}
+
+impl MapContext {
+    /// True when neither `system` nor any `terms` are present.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.system.is_none() && self.terms.is_empty()
+    }
+
+    fn from_workspace_context(ctx: &WorkspaceContext) -> Self {
+        Self {
+            system: ctx.system.as_ref().map(MapSystem::from_context),
+            terms: ctx.terms.iter().map(MapTerm::from_context).collect(),
+        }
+    }
+}
+
+/// The system map: workspace Context, components with what they own and forbid, then rules across them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MapReport {
-    /// The single root component's ID, or `Repository` when there are several.
+    /// `ael.System.title` when declared; otherwise the single root component's ID or `Repository`.
     pub system: String,
+    /// Optional workspace Context (`ael.System` and `ael.Term`), omitted when empty.
+    #[serde(default, skip_serializing_if = "MapContext::is_empty")]
+    pub context: MapContext,
     pub corpus_status: CorpusStatus,
     pub total_entities: usize,
     pub facets: MapFacets,
@@ -176,11 +284,17 @@ impl MapReport {
     pub fn from_workspace(ws: &Workspace, pin_status: MapPinStatus) -> Self {
         let graph = &ws.graph;
         let roots = graph.root_components();
+        let context = MapContext::from_workspace_context(&ws.context);
         let mut map = Self {
-            system: match roots.as_slice() {
-                [root] => root.key.id.to_string(),
-                _ => "Repository".to_owned(),
-            },
+            system: context
+                .system
+                .as_ref()
+                .map(|sys| sys.title.clone())
+                .unwrap_or_else(|| match roots.as_slice() {
+                    [root] => root.key.id.to_string(),
+                    _ => "Repository".to_owned(),
+                }),
+            context,
             corpus_status: if ws.compile_errors().is_empty() {
                 CorpusStatus::Complete
             } else {

@@ -20,11 +20,12 @@ The extension runs `ael hook pi <event> --session-id <id>` in the session folder
 Keep `ael` on `PATH` or pass `--bin <path>` at installation to pin an executable.
 An explicit path takes precedence over `AEL_BIN`.
 
-| pi event              | Effect                                                       |
-| --------------------- | ------------------------------------------------------------ |
-| `before_agent_start`  | the system map, fetched once per session as a prompt section |
-| `tool_result`         | new or resolved errors, added to the tool result             |
-| `agent_before_settle` | open errors continue the run once, then only notify          |
+| pi event              | Effect                                                               |
+| --------------------- | -------------------------------------------------------------------- |
+| `before_agent_start`  | the system map (including Context), cached per session               |
+| `session_compact`     | marks the cached system map for refresh on the next run              |
+| `tool_result`         | new or resolved errors, added to the tool result                     |
+| `agent_before_settle` | open errors continue the run once, then only notify                  |
 
 ## Environment variables
 

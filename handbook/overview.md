@@ -1,8 +1,8 @@
 # Overview
 
-AEL describes a system in four facets. **Intent** says what the system is for and what it must uphold. **Architecture** identifies the parts and their boundaries. **Behavior** describes how they interact and fail. **Reasoning** explains why the design took this shape.
+AEL opens with optional workspace **Context** (`ael.System` for whole-system identity, purpose, central design, and scope; `ael.Term` for canonical domain vocabulary) before describing a system in four facets. **Intent** says what the system is for and what it must uphold. **Architecture** identifies the parts and their boundaries. **Behavior** describes how they interact and fail. **Reasoning** explains why the design took this shape.
 
-The spec lives in `.ael/` as typed KCL. Its entities bind to source files, symbols and tests. `ael check` checks the spec and its bindings deterministically with zero LLM calls. It never runs tests or proves the claims in prose.
+The spec lives in `.ael/` as typed KCL. Context declarations are anonymous and optional—a greenfield workspace can start with `ael.System` and `ael.Term` alone before any code or components exist. Facet entities bind to source files, symbols and tests. `ael check` checks the spec and its bindings deterministically with zero LLM calls. It never runs tests or proves the claims in prose.
 
 ## Follow a claim into the code
 
@@ -33,7 +33,7 @@ Require Code Owner review for changes to `/.ael/` and the CI gate. Human reviewe
 ```text
 .ael/
 ├── kcl.mod            # package manifest, packs and ignore globs
-├── system.k           # claims that span subsystems
+├── system.k           # optional Context (ael.System, ael.Term) and cross-subsystem claims
 ├── <subsystem>/*.k    # local entities and bindings
 ├── ext/*.k            # repo-local schema extensions
 ├── changes/<slug>.k   # one active migration

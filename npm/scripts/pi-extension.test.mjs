@@ -174,6 +174,59 @@ test('the system map is fetched once per session and stays stable across follow-
   assert.deepEqual(pi.notices, []);
 });
 
+test('session_compact refreshes the system map and context on the next run, keeping prior map on failure', async () => {
+  const ctxRepo = repository('compact-ctx', { spec: true });
+  write(
+    ctxRepo,
+    '.ael/context.k',
+    `import ael
+
+ael.System {
+    title = "Gorilla Mux"
+    statement = "HTTP request router and URL matcher."
+}
+
+ael.Term {
+    title = "Reverse routing"
+    statement = "Building a concrete URL path from a named route."
+    avoid = ["URL formatting"]
+}
+`,
+  );
+  execFileSync('git', ['add', '-A'], { cwd: ctxRepo, env: gitEnv });
+  execFileSync('git', ['commit', '--quiet', '-m', 'add context'], { cwd: ctxRepo, env: gitEnv });
+
+  const healthy = join(scratch, 'compact-healthy');
+  const flaky = join(scratch, 'compact-flaky-ael');
+  writeFileSync(flaky, `#!/bin/sh\n[ -e '${healthy}' ] && exec '${bin}' "$@"\necho unavailable >&2; exit 2\n`);
+  chmodSync(flaky, 0o755);
+  writeFileSync(healthy, '');
+
+  const pi = await session('compact', { cwd: ctxRepo, install: { bin: flaky } });
+  const before = (await start(pi)).ael_system_map;
+  assert.match(before, /^# System map: Gorilla Mux\n\n## Context\n/);
+  assert.match(before, /Reverse routing/);
+  assert.equal(pi.calls.length, 1);
+
+  // Compaction triggers a refresh on the next before_agent_start.
+  await pi.fire('session_compact', {});
+  const after = (await start(pi)).ael_system_map;
+  assert.equal(after, before);
+  assert.equal(pi.calls.length, 2, 'session_compact forces a fresh session-start fetch');
+
+  // Without another compaction, follow-up runs stay cached.
+  assert.equal((await start(pi)).ael_system_map, after);
+  assert.equal(pi.calls.length, 2);
+
+  // If refresh fails transiently after compaction, keep injecting the previous cached map.
+  rmSync(healthy);
+  await pi.fire('session_compact', {});
+  const fallback = (await start(pi)).ael_system_map;
+  assert.equal(fallback, after, 'transient refresh failure keeps prior cached map after compaction');
+  assert.equal(pi.calls.length, 3);
+  assert.equal(pi.notices.length, 1);
+});
+
 test('a write that adds a forbidden import gets the error in its tool result', async () => {
   write(repo, CALLER, CLEAN);
   const pi = await session('write');

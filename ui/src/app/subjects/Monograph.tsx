@@ -9,6 +9,7 @@
 // just put it there.
 import { Toggle } from '@base-ui/react/toggle';
 import { ToggleGroup } from '@base-ui/react/toggle-group';
+import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import {
   type FocusEvent,
@@ -21,7 +22,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useCheckReport, useGraph } from '../../ael/api';
+import { mapQuery, useCheckReport, useGraph } from '../../ael/api';
 import { keyOf } from '../../ael/keys';
 import { atDocument, type ShellSearch, shellSearch } from '../../ael/search';
 import { titleOf } from '../../ael/title';
@@ -34,6 +35,7 @@ import { GroundingCard } from '../../document/Grounding';
 import { type ItemStyle, itemId } from '../../reading/DocItem';
 import { orderDocument } from '../../reading/order';
 import { ReadingDocument } from '../../reading/ReadingDocument';
+import { ContextView } from '../../review';
 import { Document, SubjectHeader, useSetSearch, useShellLayout } from '../document';
 import { oneColumn } from '../frame';
 
@@ -135,6 +137,7 @@ function entityAt(target: EventTarget | null): { key: string; el: HTMLElement } 
 
 export function Monograph({ ws, search }: { ws: string; search: ShellSearch }) {
   const graph = useGraph(ws);
+  const map = useQuery(mapQuery(ws)).data;
   const navigate = useNavigate();
   const order = search.order ?? 'layer';
   const density = search.density ?? 'prose';
@@ -392,6 +395,7 @@ export function Monograph({ ws, search }: { ws: string; search: ShellSearch }) {
                 )}
               </div>
             </SubjectHeader>
+            {scoped === undefined && <ContextView context={map?.context} />}
             <ReadingDocument
               graph={graph}
               sections={sections}

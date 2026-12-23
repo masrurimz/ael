@@ -8,7 +8,7 @@ import { atDocument, carried, shellSearch } from '../ael/search';
 import { CapsLabel, FileLink, useScope } from '../atoms';
 import { BoundaryMatrix } from '../diagrams';
 import { TONE } from '../reading/tone';
-import { CoverageMeter, StatusPlate } from '../review';
+import { ContextView, CoverageMeter, StatusPlate } from '../review';
 import { StubRow } from './StubRow';
 
 const FACET_LABEL: Record<Layer, string> = {
@@ -49,6 +49,7 @@ export function Overview({
     });
   return (
     <div className="flex flex-col gap-6">
+      <ContextView context={map.context} showSystemTitle={false} />
       {check !== undefined && (
         <div className="flex flex-col gap-3">
           <StatusPlate check={check} />

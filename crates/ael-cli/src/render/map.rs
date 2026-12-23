@@ -1,5 +1,5 @@
 use crate::render::{code_list, md_cell};
-use ael_model::views::{CorpusStatus, MapComponent, MapReport, MapRule};
+use ael_model::views::{CorpusStatus, MapComponent, MapReport, MapRule, MapTerm, one_line};
 use askama::Template;
 
 /// Render the map as Markdown. Its last lines tell an agent what to run next.
@@ -16,6 +16,18 @@ pub fn map(report: &MapReport) -> String {
 
 fn ownership(component: &MapComponent) -> String {
     code_list(component.owns.iter().map(|glob| md_cell(glob)))
+}
+
+fn avoid_list(term: &MapTerm) -> String {
+    term.avoid
+        .iter()
+        .map(|entry| md_cell(entry))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn md_one_line(text: &str) -> String {
+    md_cell(&one_line(text))
 }
 
 #[derive(Template)]

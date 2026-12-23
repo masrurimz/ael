@@ -8,6 +8,7 @@
  * | pi event              | `ael hook pi` | Effect                                              |
  * | --------------------- | ------------- | --------------------------------------------------- |
  * | `before_agent_start`  | session-start | the system map, cached per session                  |
+ * | `session_compact`     | session-start | marks the cached system map for refresh on next run |
  * | `tool_result`         | post-tool-use | new or resolved errors, added to the tool result    |
  * | `agent_before_settle` | stop          | open errors continue the run once, then only notify |
  */
@@ -144,6 +145,8 @@ export function createAelExtension(options: AelExtensionOptions = {}) {
     const changedCalls = new Set<string>();
     /** Per-session map cache: `undefined` = unfetched, `null` = none, `string` = map markdown. */
     let cachedMap: string | null | undefined = undefined;
+    /** True after context compaction so the next run refreshes the system map and context. */
+    let refreshPending = false;
     let failureShown = false;
 
     // A broken hook fails open, like a Claude Code hook error: the agent keeps working, and
@@ -205,6 +208,12 @@ export function createAelExtension(options: AelExtensionOptions = {}) {
       stopHookActive = false;
       changedCalls.clear();
       cachedMap = undefined;
+      refreshPending = false;
+    });
+
+    pi.on("session_compact", () => {
+      if (!owns) return;
+      refreshPending = true;
     });
 
     pi.on("session_shutdown", (_event, ctx) => {
@@ -217,24 +226,31 @@ export function createAelExtension(options: AelExtensionOptions = {}) {
       owns = false;
       ownedSessionId = undefined;
       cachedMap = undefined;
+      refreshPending = false;
     });
 
     pi.on("before_agent_start", async (event, ctx) => {
       if (!owns) return;
       stopHookActive = false;
       if (noMap) return;
-      if (cachedMap === undefined) {
+      if (cachedMap === undefined || refreshPending) {
         const outcome = await hook("session-start", ctx);
-        if (!outcome.ok) return;
-        const { response } = outcome;
-        if (response?.decision === "context") {
-          cachedMap = response.message;
-        } else {
-          cachedMap = null;
-          if (response !== undefined) warn(ctx, response.message);
+        if (outcome.ok) {
+          refreshPending = false;
+          const { response } = outcome;
+          if (response?.decision === "context") {
+            cachedMap = response.message;
+          } else {
+            cachedMap = null;
+            if (response !== undefined) warn(ctx, response.message);
+          }
+        } else if (cachedMap === undefined) {
+          return;
         }
       }
-      if (cachedMap !== null) event.systemPromptOptions.sections[MAP_SECTION] = cachedMap;
+      if (cachedMap !== null && cachedMap !== undefined) {
+        event.systemPromptOptions.sections[MAP_SECTION] = cachedMap;
+      }
     });
 
     pi.on("tool_result", async (event, ctx) => {

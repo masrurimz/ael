@@ -110,7 +110,7 @@ schema Bound:
         math.isfinite(limit), "Bound limit must be finite"
 
 schema Documented:
-    """Shared present-tense prose contract inherited by every core `Entity` and active `Change`."""
+    """Shared prose fields for Context, `Entity`, and `Change`."""
     title: str # Display name of two to six words in sentence case. Keep acronyms and proper nouns as spelled, such as WAL, SQLite or B-Tree.
     statement: str # One present-tense, active-voice sentence of 10 to 25 words. A `Requirement` names the outcome callers depend on, an `Invariant` the property upheld, a `Decision` the architectural choice, a `Component` its responsibility, and an `Operation` its effect and failure behavior. Mechanism belongs in `description`. Read the supporting code or source first.
     description?: str # Ordering, enforcement points, edge cases, or mechanism that `statement` leaves out; never restate `statement`. Explain a single file or symbol in its anchor `purpose` instead.

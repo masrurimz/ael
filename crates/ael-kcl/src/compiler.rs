@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use ael_model::{
     Change, Diagnostic, Entity, EntityKey, Graph, ImplBinding, PackId, Rule, SecurityBinding,
-    Severity, SourceLoc, Workspace,
+    Severity, SourceLoc, SystemContext, Term, Workspace, WorkspaceContext, normalize_context_key,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use fs_err as fs;
@@ -31,7 +31,7 @@ use serde_json::Value;
 use crate::KclError;
 use crate::cache::Snapshot;
 use crate::codegen::{KCL_EDITION, materialize_ontology, materialize_packs, prune_gen_dir};
-use crate::discovery::{DiscoveredEntity, SchemaHierarchy};
+use crate::discovery::{ContextKind, DiscoveredContext, DiscoveredEntity, SchemaHierarchy};
 use crate::isolation::KCL_STDLIB_PACKAGES;
 use crate::layout::{
     KclManifest, ParsedBatch, ParsedModule, PreparedWorkspace, WorkspaceLayout, ensure_gen_dir,
@@ -247,12 +247,16 @@ pub fn has_authored_files(ael_dir: &Path) -> Result<bool> {
 
 #[derive(Debug, Default)]
 struct LiveEvalBundle {
+    systems: Vec<(Value, PathBuf, SourceLoc)>,
+    terms: Vec<(Value, PathBuf, SourceLoc)>,
     entities: Vec<Value>,
     impl_binds: Vec<(Value, SourceLoc)>,
     security_binds: Vec<(Value, SourceLoc)>,
 }
 
 struct CompiledDeclarations {
+    systems: Vec<SystemContext>,
+    terms: Vec<Term>,
     entities: Vec<Entity>,
     impl_binds: Vec<ImplBinding>,
     security_binds: Vec<SecurityBinding>,
@@ -322,6 +326,12 @@ impl WorkspaceLayout {
         }
 
         let hierarchy = SchemaHierarchy::from_modules(&live_and_ext.modules);
+        let discovered_context = hierarchy.discover_context(
+            live_and_ext
+                .modules
+                .iter()
+                .filter(|m| self.live_files.contains(&m.path)),
+        );
         let discovered = hierarchy.discover_entities(&live_and_ext.modules, &mut diagnostics);
         if diagnostics
             .iter()
@@ -371,7 +381,25 @@ impl WorkspaceLayout {
                 .collect()
         };
 
-        let declarations = bundle.decode(discovered)?;
+        let mut declarations =
+            bundle.decode(discovered, discovered_context, &prepared.layout.ael_dir)?;
+
+        // Relativize Context source locations before validation so duplicate diagnostics embed
+        // portable repo-relative paths rather than absolute staging or worktree paths.
+        if let Some(repo_root) = prepared.layout.ael_dir.parent() {
+            for sys in &mut declarations.systems {
+                if let Some(loc) = sys.loc.as_mut() {
+                    strip_repo_root_prefix(&mut loc.file, repo_root);
+                }
+            }
+            for term in &mut declarations.terms {
+                if let Some(loc) = term.loc.as_mut() {
+                    strip_repo_root_prefix(&mut loc.file, repo_root);
+                }
+            }
+        }
+        let context =
+            WorkspaceContext::build(declarations.systems, declarations.terms, &mut diagnostics);
 
         // Pass 3: Evaluate active change files with `.gen/ael` in scope.
         let active_changes =
@@ -391,6 +419,7 @@ impl WorkspaceLayout {
         }
 
         Ok(Workspace {
+            context,
             graph,
             active_changes,
             ..Workspace::default()
@@ -497,6 +526,16 @@ struct Collection {
     output: &'static str,
 }
 
+const SYSTEMS: Collection = Collection {
+    module: "ael",
+    schema: "ael.System",
+    output: "systems",
+};
+const TERMS: Collection = Collection {
+    module: "ael",
+    schema: "ael.Term",
+    output: "terms",
+};
 const ENTITIES: Collection = Collection {
     module: "ael",
     schema: "ael.Entity",
@@ -517,7 +556,10 @@ fn live_collector(packs: &BTreeSet<PackId>) -> String {
     let optional = packs.iter().map(|pack| match pack {
         PackId::Security => SECURITY_BINDS,
     });
-    let collections = [ENTITIES, IMPL_BINDS].into_iter().chain(optional);
+    let collections = [SYSTEMS, TERMS, ENTITIES, IMPL_BINDS]
+        .into_iter()
+        .chain(optional);
+    let mut seen_imports: BTreeSet<&str> = BTreeSet::new();
     let mut imports = String::new();
     let mut bundle = format!("\n{LIVE_BUNDLE_SELECTOR} = {{\n");
     for Collection {
@@ -526,7 +568,9 @@ fn live_collector(packs: &BTreeSet<PackId>) -> String {
         output,
     } in collections
     {
-        let _ = writeln!(imports, "import {module}");
+        if seen_imports.insert(module) {
+            let _ = writeln!(imports, "import {module}");
+        }
         let _ = writeln!(bundle, "    {output} = {schema}.instances(True)");
     }
     bundle.push_str("}\n");
@@ -689,6 +733,16 @@ impl PreparedWorkspace {
                 }
             };
             let mut obj = parse_kcl_bundle_json(&raw_json, LIVE_BUNDLE_SELECTOR)?;
+            if let Some(Value::Array(arr)) = obj.remove(SYSTEMS.output) {
+                combined
+                    .systems
+                    .extend(arr.into_iter().map(|v| (v, dir.clone(), dir_loc.clone())));
+            }
+            if let Some(Value::Array(arr)) = obj.remove(TERMS.output) {
+                combined
+                    .terms
+                    .extend(arr.into_iter().map(|v| (v, dir.clone(), dir_loc.clone())));
+            }
             if let Some(Value::Array(arr)) = obj.remove(ENTITIES.output) {
                 combined.entities.extend(arr);
             }
@@ -773,11 +827,54 @@ impl PreparedWorkspace {
 }
 
 impl LiveEvalBundle {
-    fn decode(self, discovered: Vec<DiscoveredEntity>) -> Result<CompiledDeclarations> {
+    fn decode(
+        self,
+        discovered: Vec<DiscoveredEntity>,
+        discovered_context: Vec<DiscoveredContext>,
+        ael_dir: &Path,
+    ) -> Result<CompiledDeclarations> {
         let mut loc_map: BTreeMap<EntityKey, SourceLoc> = discovered
             .into_iter()
             .map(|item| (item.key, item.loc))
             .collect();
+
+        let mut context_locs: ContextLocPool = BTreeMap::new();
+        for item in discovered_context {
+            let dir = item.loc.file.parent().unwrap_or(ael_dir).to_path_buf();
+            let norm_title = item.title.as_deref().map(normalize_context_key);
+            context_locs
+                .entry((dir, item.kind))
+                .or_default()
+                .push((norm_title, item.loc));
+        }
+
+        let mut systems = Vec::with_capacity(self.systems.len());
+        for (val, dir, fallback_loc) in self.systems {
+            let mut sys: SystemContext = serde_json::from_value(val)
+                .map_err(|err| anyhow!("decoding ael.System from KCL output: {err}"))?;
+            sys.loc = Some(claim_context_loc(
+                &mut context_locs,
+                dir,
+                ContextKind::System,
+                &sys.title,
+                fallback_loc,
+            ));
+            systems.push(sys);
+        }
+
+        let mut terms = Vec::with_capacity(self.terms.len());
+        for (val, dir, fallback_loc) in self.terms {
+            let mut term: Term = serde_json::from_value(val)
+                .map_err(|err| anyhow!("decoding ael.Term from KCL output: {err}"))?;
+            term.loc = Some(claim_context_loc(
+                &mut context_locs,
+                dir,
+                ContextKind::Term,
+                &term.title,
+                fallback_loc,
+            ));
+            terms.push(term);
+        }
 
         let mut entities = Vec::with_capacity(self.entities.len());
         for val in self.entities {
@@ -807,11 +904,44 @@ impl LiveEvalBundle {
         }
 
         Ok(CompiledDeclarations {
+            systems,
+            terms,
             entities,
             impl_binds,
             security_binds,
         })
     }
+}
+
+type ContextLocPool = BTreeMap<(PathBuf, ContextKind), Vec<(Option<String>, SourceLoc)>>;
+
+fn claim_context_loc(
+    pool: &mut ContextLocPool,
+    dir: PathBuf,
+    kind: ContextKind,
+    title: &str,
+    fallback_loc: SourceLoc,
+) -> SourceLoc {
+    let Some(entries) = pool.get_mut(&(dir, kind)) else {
+        return fallback_loc;
+    };
+    let wanted = normalize_context_key(title);
+    if let Some(pos) = entries
+        .iter()
+        .position(|(candidate, _)| candidate.as_deref() == Some(wanted.as_str()))
+    {
+        return entries.remove(pos).1;
+    }
+    if let Some(pos) = entries
+        .iter()
+        .position(|(candidate, _)| candidate.is_none())
+    {
+        return entries.remove(pos).1;
+    }
+    if !entries.is_empty() {
+        return entries.remove(0).1;
+    }
+    fallback_loc
 }
 
 fn kcl_diagnostics_to_ael(
@@ -998,6 +1128,19 @@ fn relativize_workspace_locs(ws: &mut Workspace, ael_dir: &Path) {
     let Some(repo_root) = ael_dir.parent() else {
         return;
     };
+    if let Some(loc) = ws
+        .context
+        .system
+        .as_mut()
+        .and_then(|system| system.loc.as_mut())
+    {
+        strip_repo_root_prefix(&mut loc.file, repo_root);
+    }
+    for term in &mut ws.context.terms {
+        if let Some(loc) = term.loc.as_mut() {
+            strip_repo_root_prefix(&mut loc.file, repo_root);
+        }
+    }
     for entity in ws.graph.entities.values_mut() {
         if let Some(loc) = entity.loc.as_mut() {
             strip_repo_root_prefix(&mut loc.file, repo_root);

@@ -9,7 +9,7 @@ import { XIcon } from '@phosphor-icons/react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import { carriedQuery, useGraph } from '../../ael/api';
+import { carriedQuery, mapQuery, useGraph } from '../../ael/api';
 import type { Graph } from '../../ael/graph';
 import { keyOf } from '../../ael/keys';
 import type { ContextScope } from '../../ael/schema';
@@ -56,6 +56,7 @@ import {
 import { HazardSwatch, KindIcon, kindLabel, layerText, Ref, RefHandlerProvider } from '../../atoms';
 import { SEGMENT, SEGMENTS, SWITCH, SWITCH_NAME } from '../../chrome/controls';
 import { kindPlural } from '../../reading/order';
+import { ContextView, hasMapContext } from '../../review';
 import { useShellLayout } from '../document';
 import { oneColumn } from '../frame';
 import { useMarks } from '../marks';
@@ -72,6 +73,7 @@ const CARD_DELAY = 140;
 
 export function GraphView({ ws, search }: { ws: string; search: ShellSearch }) {
   const graph = useGraph(ws);
+  const map = useQuery(mapQuery(ws)).data;
   const navigate = useNavigate();
   const layout = useShellLayout();
   const stacked = oneColumn(layout);
@@ -136,6 +138,9 @@ export function GraphView({ ws, search }: { ws: string; search: ShellSearch }) {
   const spotlight = useSpotlight(ws, shown, spot, search.contextScope ?? 'essential');
 
   const [railOpen, setRailOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
+  const hasContext = hasMapContext(map?.context);
+  const systemTitle = map?.context?.system?.title ?? undefined;
   const selectedNode = at === undefined ? undefined : shown.standsFor.get(at);
   const label =
     component === undefined ? 'System graph' : `${nodeTitle(graph, component).text} interior`;
@@ -231,7 +236,7 @@ export function GraphView({ ws, search }: { ws: string; search: ShellSearch }) {
       <div data-testid="map-toolbar-row" className={row}>
         <h1 className="sr-only">System map</h1>
         <div className={stacked ? 'flex min-w-0 shrink-0' : 'contents'}>
-          <Levels ws={ws} graph={graph} component={component} />
+          <Levels ws={ws} graph={graph} component={component} systemTitle={systemTitle} />
         </div>
         <span className={group}>
           <span className={SWITCH_NAME}>Overlays</span>
@@ -291,6 +296,11 @@ export function GraphView({ ws, search }: { ws: string; search: ShellSearch }) {
           >
             Spotlight
           </Toggle>
+          {hasContext && (
+            <Toggle pressed={contextOpen} onPressedChange={setContextOpen} className={SWITCH}>
+              Context
+            </Toggle>
+          )}
           {shown.rail.length > 0 && (
             <Toggle pressed={railOpen} onPressedChange={setRailOpen} className={SWITCH}>
               Cross-cutting
@@ -339,6 +349,20 @@ export function GraphView({ ws, search }: { ws: string; search: ShellSearch }) {
       />
     );
 
+  if (graph.all.length === 0 && hasContext) {
+    return (
+      <main
+        aria-label="System map"
+        data-testid="graph"
+        className="h-full min-h-[420px] overflow-y-auto px-5 py-6"
+      >
+        <div className="mx-auto flex max-w-[640px] flex-col gap-6">
+          <ContextView context={map?.context} />
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main
       aria-label="System map"
@@ -355,6 +379,24 @@ export function GraphView({ ws, search }: { ws: string; search: ShellSearch }) {
         }}
       >
         <div className="max-w-full min-w-0 self-start">{controls}</div>
+        {contextOpen && hasContext && (
+          <aside
+            aria-label="Workspace context"
+            data-testid="graph-context-panel"
+            className="pointer-events-auto relative max-h-[60vh] w-full max-w-[520px] overflow-y-auto border border-resting bg-ground/98 px-4 py-3"
+          >
+            <button
+              type="button"
+              aria-label="Close context"
+              title="Close context"
+              onClick={() => setContextOpen(false)}
+              className="touch-hit absolute top-2 right-2 flex size-6 items-center justify-center text-secondary hover:text-ink"
+            >
+              <XIcon size={14} aria-hidden />
+            </button>
+            <ContextView context={map?.context} />
+          </aside>
+        )}
       </div>
       {!stacked && (
         <div
@@ -589,7 +631,18 @@ function chainOf(graph: Graph, component: string): string[] {
 }
 
 /** System, then each component down to the scoped one: links up, the last one current. */
-function Levels({ ws, graph, component }: { ws: string; graph: Graph; component?: string }) {
+function Levels({
+  ws,
+  graph,
+  component,
+  systemTitle,
+}: {
+  ws: string;
+  graph: Graph;
+  component?: string;
+  systemTitle?: string;
+}) {
+  const rootLabel = systemTitle ?? 'System';
   const chain = component === undefined ? [] : chainOf(graph, component);
   const link = 't-body underline decoration-accent decoration-[1.5px] underline-offset-[3px]';
   const to = (scope: string | undefined) => (prev: unknown) => ({
@@ -602,11 +655,11 @@ function Levels({ ws, graph, component }: { ws: string; graph: Graph; component?
     <nav aria-label="Level" className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
       {chain.length === 0 ? (
         <span className="t-strong" aria-current="page">
-          System
+          {rootLabel}
         </span>
       ) : (
         <Link to="/w/$ws" params={{ ws }} search={to(undefined)} className={link}>
-          System
+          {rootLabel}
         </Link>
       )}
       {chain.map((c, i) => {

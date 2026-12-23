@@ -9,6 +9,34 @@ At every tier, write a `Requirement` for each outcome callers rely on. Link the 
 - **The contract test.** Run `ael contract <file>` where a mistake would be costly. Can a newcomer identify the owner, forbidden dependencies, guarantees and their conditions, failure behavior and the test that guards each claim?
 - **The deletion test.** Delete an entity that changes no check result, answers none of the reader's questions, states no purpose or reason a reader needs, and anchors no symbol.
 
+## Context (`ael.System` and `ael.Term`)
+
+Before modeling components or code, you can frame the workspace with optional, anonymous Context declarations. Context precedes the four facets, appears at the top of `ael map` and the Workbench, and carries no slugs, references, bindings, or pins.
+
+- Declare at most one `ael.System` per workspace to name the system (its `title` replaces inferred root component names in `ael map`) and summarize its purpose, central design, and scope.
+- Declare repeatable `ael.Term` blocks for canonical domain concepts. Each `title` is unique across the workspace (case- and whitespace-folded). Use optional `avoid` for confused synonyms of that specific concept, not as a global word ban.
+
+Save workspace framing in `.ael/context.k` (or alongside cross-subsystem claims in `.ael/system.k`):
+
+```kcl
+import ael
+
+ael.System {
+    title = "Ledger"
+    statement = "Double-entry accounting service and offline posting library."
+    description = """
+    Validates zero-sum postings, appends them to an immutable journal, and serves
+    read-after-commit account balances independently of transport layers.
+    """
+}
+
+ael.Term {
+    title = "Posting"
+    statement = "An immutable balanced set of debit and credit legs appended to the journal."
+    avoid = ["transaction", "record"]
+}
+```
+
 ## Depth by risk
 
 Choose the depth of each component by the cost of a wrong edit. A small storage engine can warrant deeper contracts than a much larger web service.

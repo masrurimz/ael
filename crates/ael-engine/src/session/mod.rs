@@ -767,7 +767,7 @@ impl Engine {
             )));
         }
         if let Some(err) = missing
-            && base_workspace.graph.entities.is_empty()
+            && !base_workspace.has_declarations()
         {
             return Err(err);
         }

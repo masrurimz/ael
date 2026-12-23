@@ -9,6 +9,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_with::{DefaultOnNull, DeserializeFromStr, SerializeDisplay, serde_as};
 
+use crate::context::WorkspaceContext;
 use crate::diagnostics::{Diagnostic, Severity, SourceLoc};
 use crate::entity::{EntityKey, PackId};
 use crate::graph::Graph;
@@ -148,9 +149,10 @@ pub struct IndexSettings {
     pub track_assets: Vec<String>,
 }
 
-/// Compiled semantic graph, active changes, enabled packs and indexing settings.
+/// Compiled workspace context, semantic graph, active changes, enabled packs and indexing settings.
 #[derive(Debug, Clone, Default)]
 pub struct Workspace {
+    pub context: WorkspaceContext,
     pub graph: Graph,
     pub active_changes: Vec<Change>,
     /// Enabled built-in opt-in packs from `[ael] packs = [...]` in `.ael/kcl.mod`.
@@ -159,6 +161,13 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// True when the workspace declares at least one entity or Context declaration (`ael.System`
+    /// or `ael.Term`).
+    #[must_use]
+    pub fn has_declarations(&self) -> bool {
+        !self.graph.entities.is_empty() || !self.context.is_empty()
+    }
+
     /// Manifest settings before resolving language adapters or paths.
     #[must_use]
     pub fn index_settings(&self) -> &IndexSettings {

@@ -244,7 +244,7 @@ Layers import strictly downward, keeping the core small while letting any reposi
 └───────────────────────┘ └───────────────────────┘ └────────────────────────┘
 ┌────────────────────────────────────────────────────────────────────────────┐
 │  Core   ael                                                                │
-│  13 core kinds across Intent, Architecture, Behavior, and Reasoning        │
+│  Context (`System`, `Term`) + 13 core kinds across the four facets         │
 └────────────────────────────────────────────────────────────────────────────┘
 ┌────────────────────────────────────────────────────────────────────────────┐
 │  Base   ael.base                                                           │
@@ -252,8 +252,9 @@ Layers import strictly downward, keeping the core small while letting any reposi
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
-| Facet | Primitives | Role |
+| Layer | Primitives | Role |
 | --- | --- | --- |
+| **Context** | `System`, `Term` | Optional, anonymous system identity, scope, and canonical domain terms preceding the four facets. |
 | **Intent** | `Requirement`, `Constraint`, `Invariant`, `Measure` | What the system delivers, external limits, invariants, measured bounds. |
 | **Architecture** | `Component`, `Interface`, `State` | Subsystems, dependency boundaries (`uses`, `forbids`), APIs, owned state. |
 | **Behavior** | `Operation`, `Flow`, `Config` | Entry points, `pre`/`post`/`errors`, runtime effects, flows, feature gates. |

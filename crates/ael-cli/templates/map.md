@@ -5,6 +5,35 @@
 {%- endmacro -%}
 {% import "rules.md" as facts -%}
 # System map: {{ map.system }}
+{%- if !map.context.is_empty() %}
+
+## Context
+{%- if let Some(sys) = map.context.system %}
+
+{{ sys.statement }}
+{%- if let Some(desc) = sys.description %}
+
+{{ desc }}
+{%- endif %}
+{%- if let Some(rat) = sys.rationale %}
+
+*Rationale:* {{ rat }}
+{%- endif %}
+{%- endif %}
+{%- if !map.context.terms.is_empty() %}
+
+### Terms
+{%- for term in map.context.terms %}
+- **{{ self::md_cell(term.title) }}**: {{ self::md_cell(term.statement) }}{% if !term.avoid.is_empty() %} (avoid: {{ self::avoid_list(term) }}){% endif %}
+  {%- if let Some(desc) = term.description %}
+  {{ self::md_one_line(desc) }}
+  {%- endif %}
+  {%- if let Some(rat) = term.rationale %}
+  *Rationale:* {{ self::md_one_line(rat) }}
+  {%- endif %}
+{%- endfor %}
+{%- endif %}
+{%- endif %}
 
 {{ map.total_entities }} entities | pins: {{ map.pin_status.label() }} | unverified gaps: {{ map.unverified_gaps }}
 intent: {{ map.facets.intent }} | architecture: {{ map.facets.architecture }} | behavior: {{ map.facets.behavior }} | reasoning: {{ map.facets.reasoning }}

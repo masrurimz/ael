@@ -26,6 +26,8 @@ const C = {
 } as const;
 
 const KIND_COLOR: Record<string, string> = {
+  System: C.ink,
+  Term: C.ink,
   Requirement: C.intent,
   Constraint: C.intent,
   Invariant: C.intent,
@@ -76,7 +78,7 @@ export interface AelLineMeta {
   links: ReadonlyMap<number, AelLink>;
 }
 
-const TOP_DECL = /^(?:ael|ext)\.[A-Z][A-Za-z0-9_]*\(|^impl\.Bind\(/;
+const TOP_DECL = /^(?:ael|ext)\.[A-Z][A-Za-z0-9_]*(?:\(|\s*\{)|^impl\.Bind\(/;
 const FORBID_LINE = /^\s*(?:ael\.Forbid\(|forbids\s*=)/;
 const REF_CHAIN = /ref(?:\.([a-z_]+)\("([^"]+)"\))+/g;
 const REF_PART = /\.([a-z_]+)\("([^"]+)"\)/g;

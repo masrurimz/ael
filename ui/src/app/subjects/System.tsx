@@ -26,12 +26,9 @@ export function SystemSubject({ ws, search }: { ws: string; search: ShellSearch 
     <Document label="System">
       <DocumentRow
         main={
-          <div className="flex flex-col gap-8">
-            <SubjectHeader title="System" />
-            <Suspense fallback={<DelayedReading />}>
-              <SystemBody ws={ws} />
-            </Suspense>
-          </div>
+          <Suspense fallback={<DelayedReading />}>
+            <SystemBody ws={ws} />
+          </Suspense>
         }
       />
     </Document>
@@ -64,10 +61,13 @@ function SystemBody({ ws }: { ws: string }) {
   const map = useSuspenseQuery(mapQuery(ws)).data;
   const check = useCheckReport(ws);
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <Overview graph={graph} map={map} check={check} />
-      <MapView map={map} />
-      <RepoScanPanel ws={ws} />
+    <div className="flex min-w-0 flex-col gap-8">
+      <SubjectHeader title={map.context?.system?.title ?? 'System'} />
+      <div className="flex min-w-0 flex-col gap-6">
+        <Overview graph={graph} map={map} check={check} />
+        <MapView map={map} />
+        <RepoScanPanel ws={ws} />
+      </div>
     </div>
   );
 }

@@ -197,8 +197,8 @@ define_rules! {
     SpecSchema => {
         slug: "spec/schema",
         category: Spec,
-        statement: "Fires when a `.ael/` file fails to parse, fails KCL type checking, or breaks a schema's `check:` block.",
-        fix: "Fix the KCL syntax, type, or schema `check:` violation at the reported `.ael/` file and line.",
+        statement: "Fires when a `.ael/` file fails to parse, fails KCL type checking, breaks a schema's `check:` block, or violates Context uniqueness or field constraints.",
+        fix: "Fix the KCL syntax, type, schema `check:`, or Context declaration error at the reported `.ael/` file and line.",
         escalate: "Escalate if an ontology schema constraint or repo-local extension definition needs a design change.",
     },
     SpecInvalidDependency => {

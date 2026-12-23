@@ -55,6 +55,87 @@ impl SchemaHierarchy {
         None
     }
 
+    /// Resolve a schema name (built-in core schema or repo-local extension subclass) to its Context
+    /// kind (`System` or `Term`), if any.
+    #[must_use]
+    pub fn resolve_context(&self, schema_name: &str) -> Option<ContextKind> {
+        if let Some(kind) = ContextKind::from_schema_name(schema_name) {
+            return Some(kind);
+        }
+        let leaf = schema_name.rsplit('.').next().unwrap_or(schema_name);
+        let mut cur = leaf;
+        let mut visited = BTreeSet::new();
+        while visited.insert(cur) {
+            let Some(parent) = self.parents.get(cur) else {
+                break;
+            };
+            if let Some(kind) = ContextKind::from_schema_name(parent) {
+                return Some(kind);
+            }
+            cur = parent.rsplit('.').next().unwrap_or(parent);
+        }
+        None
+    }
+
+    /// Scan parsed KCL modules for anonymous Context declarations (`ael.System`, `ael.Term`, or
+    /// repo-local subclasses) to capture deterministic source locations prior to KCL evaluation.
+    #[must_use]
+    pub fn discover_context<'a>(
+        &self,
+        modules: impl IntoIterator<Item = &'a ParsedModule>,
+    ) -> Vec<DiscoveredContext> {
+        let mut out = Vec::new();
+        for parsed in modules {
+            for stmt in &parsed.module.body {
+                let mut candidates: Vec<(&SchemaExpr, u64)> = Vec::new();
+                match &stmt.node {
+                    Stmt::Expr(expr_stmt) => {
+                        for expr in &expr_stmt.exprs {
+                            collect_schema_exprs(&expr.node, expr.line, &mut candidates);
+                        }
+                    }
+                    Stmt::Assign(assign) => {
+                        collect_schema_exprs(
+                            &assign.value.node,
+                            assign.value.line,
+                            &mut candidates,
+                        );
+                    }
+                    Stmt::Unification(unif) => {
+                        candidates.push((&unif.value.node, unif.value.line));
+                    }
+                    _ => {}
+                }
+
+                for (schema_expr, line) in candidates {
+                    let name = schema_expr.name.node.get_name();
+                    let Some(kind) = self.resolve_context(&name) else {
+                        continue;
+                    };
+                    let title = match find_config_value(&schema_expr.config.node, "title") {
+                        Some(Expr::StringLit(lit)) => Some(lit.value.clone()),
+                        _ => None,
+                    };
+                    out.push(DiscoveredContext {
+                        kind,
+                        title,
+                        loc: SourceLoc {
+                            file: parsed.path.clone(),
+                            line,
+                        },
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            a.loc
+                .file
+                .cmp(&b.loc.file)
+                .then(a.loc.line.cmp(&b.loc.line))
+        });
+        out
+    }
+
     /// Scan parsed KCL modules for entity declarations, resolving repo-local extension subclasses
     /// through `self` and emitting [`Rule::SpecDuplicateId`] diagnostics for duplicate
     /// `id` within an [`EntityKind`].
@@ -128,6 +209,45 @@ impl SchemaHierarchy {
 pub struct DiscoveredEntity {
     pub key: EntityKey,
     pub loc: SourceLoc,
+}
+
+/// Core Context declaration kind (`ael.System` or `ael.Term`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ContextKind {
+    System,
+    Term,
+}
+
+impl ContextKind {
+    /// Parse a KCL schema reference (e.g. `"System"`, `"ael.System"`, `"Term"`, `"ael.Term"`).
+    #[must_use]
+    pub fn from_schema_name(schema_name: &str) -> Option<Self> {
+        match schema_name.rsplit('.').next().unwrap_or(schema_name) {
+            "System" => Some(Self::System),
+            "Term" => Some(Self::Term),
+            _ => None,
+        }
+    }
+}
+
+/// Statically discovered Context declaration metadata prior to KCL evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredContext {
+    pub kind: ContextKind,
+    pub title: Option<String>,
+    pub loc: SourceLoc,
+}
+
+fn collect_schema_exprs<'a>(expr: &'a Expr, line: u64, out: &mut Vec<(&'a SchemaExpr, u64)>) {
+    match expr {
+        Expr::Schema(schema) => out.push((schema, line)),
+        Expr::List(list) => {
+            for item in &list.elts {
+                collect_schema_exprs(&item.node, item.line, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn extract_entity_id(kind: EntityKind, schema_expr: &SchemaExpr) -> Option<String> {

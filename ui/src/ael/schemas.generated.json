@@ -5892,6 +5892,29 @@
         "required": ["id", "statement"],
         "type": "object"
       },
+      "MapContext": {
+        "additionalProperties": false,
+        "description": "Optional workspace Context (`ael.System` and `ael.Term`) preceding the four facets.",
+        "properties": {
+          "system": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MapSystem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/$defs/MapTerm"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "MapEffectForbid": {
         "additionalProperties": false,
         "description": "Effects an operation or flow forbids.",
@@ -6029,6 +6052,72 @@
         "required": ["entity", "statement"],
         "type": "object"
       },
+      "MapSystem": {
+        "additionalProperties": false,
+        "description": "System framing (`ael.System`) projected into [`MapReport`].",
+        "properties": {
+          "description": {
+            "type": ["string", "null"]
+          },
+          "loc": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SourceLoc"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rationale": {
+            "type": ["string", "null"]
+          },
+          "statement": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": ["title", "statement"],
+        "type": "object"
+      },
+      "MapTerm": {
+        "additionalProperties": false,
+        "description": "Canonical domain concept (`ael.Term`) projected into [`MapReport`].",
+        "properties": {
+          "avoid": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "type": ["string", "null"]
+          },
+          "loc": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SourceLoc"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rationale": {
+            "type": ["string", "null"]
+          },
+          "statement": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": ["title", "statement"],
+        "type": "object"
+      },
       "MeasureRef": {
         "additionalProperties": false,
         "description": "Kind-constrained reference to an entity whose [`EntityKind`] is enforced at compile time and\nvalidated on deserialization.",
@@ -6070,11 +6159,28 @@
         },
         "required": ["owner", "measure", "op", "limit"],
         "type": "object"
+      },
+      "SourceLoc": {
+        "additionalProperties": false,
+        "description": "Source file and 1-based line location of an entity declaration or diagnostic.",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "format": "uint64",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["file", "line"],
+        "type": "object"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
-    "description": "The system map: components with what they own and forbid, then the rules across them.",
+    "description": "The system map: workspace Context, components with what they own and forbid, then rules across them.",
     "properties": {
       "components": {
         "description": "Detailed components, each subtree after its parent.",
@@ -6088,6 +6194,10 @@
           "$ref": "#/$defs/MapRule"
         },
         "type": "array"
+      },
+      "context": {
+        "$ref": "#/$defs/MapContext",
+        "description": "Optional workspace Context (`ael.System` and `ael.Term`), omitted when empty."
       },
       "corpus_status": {
         "$ref": "#/$defs/CorpusStatus"
@@ -6126,7 +6236,7 @@
         "$ref": "#/$defs/MapPinStatus"
       },
       "system": {
-        "description": "The single root component's ID, or `Repository` when there are several.",
+        "description": "`ael.System.title` when declared; otherwise the single root component's ID or `Repository`.",
         "type": "string"
       },
       "total_entities": {

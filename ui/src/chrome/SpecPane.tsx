@@ -9,10 +9,10 @@ import { ArrowSquareOutIcon, CaretDownIcon, CrosshairIcon, XIcon } from '@phosph
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
-import { fullSourceQuery, snapshotFilesQuery, staticDemo } from '../ael/api';
+import { fullSourceQuery, mapQuery, snapshotFilesQuery, staticDemo } from '../ael/api';
 import type { Graph } from '../ael/graph';
 import { keyOf } from '../ael/keys';
-import type { ShowEntityDetail } from '../ael/schema';
+import type { MapReport, ShowEntityDetail } from '../ael/schema';
 import { atDocument, atMap, carried, shellSearch } from '../ael/search';
 import { titleOf } from '../ael/title';
 import { Glide, KindIcon, kindLabel, layerText, Note, Ref, RefHandlerProvider } from '../atoms';
@@ -34,8 +34,18 @@ const SPEC_KEY = [
 type PaneMode = 'spec' | 'summary';
 
 /** All `.ael/` spec files known to the workspace, with `.ael/system.k` first. */
-function collectSpecFiles(graph: Graph, snapshotFiles: readonly string[] | undefined): string[] {
+function collectSpecFiles(
+  graph: Graph,
+  map: MapReport | undefined,
+  snapshotFiles: readonly string[] | undefined,
+): string[] {
   const files = new Set<string>();
+  const systemFile = map?.context?.system?.loc?.file;
+  if (systemFile !== undefined && systemFile !== '') files.add(systemFile);
+  for (const term of map?.context?.terms ?? []) {
+    const file = term.loc?.file;
+    if (file !== undefined && file !== '') files.add(file);
+  }
   for (const d of graph.all) {
     const file = d.entity.loc?.file;
     if (file !== undefined && file !== '') files.add(file);
@@ -106,8 +116,12 @@ export function SpecPane({
   fullPage?: boolean;
   onClose: () => void;
 }) {
+  const map = useQuery(mapQuery(ws)).data;
   const snapshotFiles = useQuery({ ...snapshotFilesQuery(ws), enabled: staticDemo }).data;
-  const specFiles = useMemo(() => collectSpecFiles(graph, snapshotFiles), [graph, snapshotFiles]);
+  const specFiles = useMemo(
+    () => collectSpecFiles(graph, map, snapshotFiles),
+    [graph, map, snapshotFiles],
+  );
   const detail = current === undefined ? undefined : graph.get(current);
   const currentLoc = detail?.entity.loc;
 
