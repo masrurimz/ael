@@ -3,7 +3,7 @@
 mod anchors;
 mod frozen;
 mod git_drift;
-mod pin;
+pub(crate) mod pin;
 mod pipeline;
 mod workspace;
 

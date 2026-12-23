@@ -22,8 +22,8 @@ use std::process::ExitCode;
 use ael_engine::schema::{RenderedContext, SchemaIndex, schema_by_name, schema_registry};
 use ael_engine::{
     CheckOptions, ContextScope, DEFAULT_GIT_WINDOW, DEFAULT_HISTORY_COMMIT_LIMIT,
-    DEFAULT_SCAN_LIMIT, DEFAULT_VET_LIMIT, EditContractItem, Engine, EngineConfig, EngineError,
-    GitRepo, GitRev, HistoryBatch, HistoryBatchItem, KclError, MapReport, ScanGroupBy, ScanOptions,
+    DEFAULT_VET_LIMIT, EditContractItem, Engine, EngineConfig, EngineError, GitRepo, GitRev,
+    HistoryBatch, HistoryBatchItem, KclError, MapReport, ScanGroupBy, ScanOptions, TargetSpec,
     VetOptions, init_workspace_with_auto_ignores,
 };
 use ael_model::diff::render_change_rules_help;
@@ -36,8 +36,8 @@ use serde_json::Value;
 use crate::daemon::client::{ClientError, DaemonPaths, ensure_daemon, stop_existing_daemon};
 use crate::daemon::protocol::{
     ApiErrorCode, ApiErrorDetail, CliContextRequest, CliContractsRequest, CliDiffRequest,
-    CliHistoryRequest, CliMapRequest, CliPinRequest, CliRpc, CliScanJsonlRequest, CliScanRequest,
-    CliShowRequest, DaemonInfo, ScanPath,
+    CliHistoryRequest, CliMapRequest, CliPinRequest, CliRefsScanRequest, CliRpc,
+    CliScanJsonlRequest, CliScanRequest, CliShowRequest, DaemonInfo, ScanPath,
 };
 use crate::daemon::{
     DEFAULT_IDLE_SECS, DaemonRunConfig, ExposeMode, NamedWorkspace, ServerMode, UiMode, block_on,
@@ -252,6 +252,23 @@ impl HookEvent {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliRefsDirection {
+    In,
+    Out,
+    Both,
+}
+
+impl From<CliRefsDirection> for ael_engine::RefsDirection {
+    fn from(value: CliRefsDirection) -> Self {
+        match value {
+            CliRefsDirection::In => Self::In,
+            CliRefsDirection::Out => Self::Out,
+            CliRefsDirection::Both => Self::Both,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum CliScanGroupBy {
     Unit,
     Dir,
@@ -408,34 +425,38 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Bounded, neutral repository fact queries (works with or without `.ael/`).
+    /// Neutral repository fact queries (works with or without `.ael/`).
     Scan {
         /// Grouping level (`unit`, `dir`, or `file`; default: `unit` if multi-unit manifest exists, else `dir`).
         #[arg(long = "group-by", value_enum)]
         group_by: Option<CliScanGroupBy>,
         #[command(flatten)]
         path: ScanPath,
-        /// Restrict output to one section for paging (`units`, `groups`, `one-way`, `external`, `hotspots`, `cochange`, `symbols`, `tests`).
+        /// Resolve import-level incoming/outgoing references for a file, symbol, or `file#symbol`.
+        #[arg(
+            long,
+            value_name = "TARGET",
+            conflicts_with_all = ["path", "anchors", "symbols", "tests", "jsonl", "section"]
+        )]
+        refs: Option<String>,
+        /// With `--refs`, select direction (`in`, `out`, or `both`; default: `in`).
+        #[arg(long, value_enum, requires = "refs", default_value_t = CliRefsDirection::In)]
+        direction: CliRefsDirection,
+        /// Restrict output to one section (`units`, `files`, `groups`, `one-way`, `external`, `hotspots`, `cochange`, `symbols`, `tests`, `fidelity`).
         #[arg(long, value_name = "NAME")]
         section: Option<String>,
-        /// Starting row offset within `--section`.
-        #[arg(long, default_value_t = 0, requires = "section", value_name = "N")]
-        offset: usize,
-        /// Max rows per ranked table (`0` = unlimited).
-        #[arg(long, default_value_t = DEFAULT_SCAN_LIMIT, value_name = "N")]
-        limit: usize,
-        /// Include ranked/paged public declarations (respects `--limit` / `--offset`).
+        /// Shortcut for `--section symbols`. Combine with `--tests` for the overview with both tables.
         #[arg(long)]
         symbols: bool,
         /// With `--symbols` or `--anchors`, include visibility-labeled internal declarations.
         #[arg(long)]
         internal: bool,
-        /// Include detected tests and AST test-to-prod import links.
+        /// Shortcut for `--section tests` (detected tests and test-to-production imports).
         #[arg(long)]
         tests: bool,
         /// Max recent first-parent commits for churn/co-change (`0` = off).
-        #[arg(long, default_value_t = DEFAULT_GIT_WINDOW, value_name = "N")]
-        git_window: usize,
+        #[arg(long, value_name = "N")]
+        git_window: Option<usize>,
         /// Print structured JSON report.
         #[arg(long, conflicts_with = "jsonl")]
         json: bool,
@@ -559,6 +580,46 @@ enum Commands {
 }
 
 fn workspace_root(cli: &mut Cli) -> Result<PathBuf> {
+    let explicit = cli.root.is_some();
+    let root = discover_workspace_root(cli)?;
+    if let Commands::Scan { path, .. } = &mut cli.command
+        && !path.targets.is_empty()
+    {
+        let base = std::path::absolute(&root)?;
+        let cwd = if explicit {
+            base.clone()
+        } else {
+            std::env::current_dir()?
+        };
+        for target in &mut path.targets {
+            match TargetSpec::in_workspace(&cwd, target) {
+                TargetSpec::Symbol(_) => {}
+                TargetSpec::File(file) => {
+                    let candidate = cwd.join(&file);
+                    if (file.contains('/') || candidate.is_file())
+                        && let Some(key) = candidate
+                            .to_str()
+                            .and_then(|p| ael_engine::lexical_path_key(Some(&base), p))
+                    {
+                        *target = key;
+                    }
+                }
+                TargetSpec::FileSymbol { file, symbol } => {
+                    let candidate = cwd.join(&file);
+                    if let Some(key) = candidate
+                        .to_str()
+                        .and_then(|p| ael_engine::lexical_path_key(Some(&base), p))
+                    {
+                        *target = format!("{key}#{symbol}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(root)
+}
+
+fn discover_workspace_root(cli: &mut Cli) -> Result<PathBuf> {
     if let Some(root) = cli.root.take() {
         return Ok(root);
     }
@@ -602,6 +663,17 @@ fn workspace_root(cli: &mut Cli) -> Result<PathBuf> {
                     .map_err(|_| anyhow::anyhow!("file path is not UTF-8"))?;
                 Ok(())
             };
+            let rebase_target = |raw: &mut String| -> Result<()> {
+                match TargetSpec::in_workspace(Path::new("."), raw) {
+                    TargetSpec::Symbol(_) => {}
+                    TargetSpec::File(_) => rebase(raw)?,
+                    TargetSpec::FileSymbol { mut file, symbol } => {
+                        rebase(&mut file)?;
+                        *raw = format!("{file}#{symbol}");
+                    }
+                }
+                Ok(())
+            };
             // Only command-line paths are cwd-relative. Piped findings are workspace-relative.
             match &mut cli.command {
                 Commands::Init { .. } => anyhow::bail!(
@@ -615,7 +687,10 @@ fn workspace_root(cli: &mut Cli) -> Result<PathBuf> {
                         }
                     }
                 }
-                Commands::Scan { path, .. } => {
+                Commands::Scan { path, refs, .. } => {
+                    if let Some(target) = refs {
+                        rebase_target(target)?;
+                    }
                     if let Some(file) = &mut path.path {
                         rebase(file)?;
                         *file = ael_engine::lexical_path_key(Some(dir), file)
@@ -1062,9 +1137,9 @@ fn dispatch(
         Commands::Scan {
             group_by,
             path,
+            refs,
+            direction,
             section,
-            offset,
-            limit,
             symbols,
             internal,
             tests,
@@ -1072,20 +1147,52 @@ fn dispatch(
             json,
             jsonl,
         } => {
-            if let Some(request) = path.anchor_request(internal, git_window) {
-                write!(out, "{}", call_or_local(root, use_daemon, &request)?)?;
+            if let Some(target) = refs {
+                let request = CliRefsScanRequest {
+                    options: ael_engine::RefsScanOptions {
+                        target,
+                        direction: direction.into(),
+                    },
+                };
+                let report = call_or_local(root, use_daemon, &request)?;
+                write_report(out, json, false, &report, || {
+                    ael_engine::render_refs_markdown(&report)
+                })?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            if let Some(mut request) = path.anchor_request(internal) {
+                if path.stdin {
+                    for line in io::stdin().lines() {
+                        let line = line.context("reading anchor targets")?;
+                        if !line.trim().is_empty() {
+                            request.options.targets.push(line.trim().to_owned());
+                        }
+                    }
+                    if request.options.targets.is_empty() {
+                        return Err(EngineError::InvalidInput(
+                            "expected an anchor target on stdin".to_owned(),
+                        )
+                        .into());
+                    }
+                }
+                let report = call_or_local(root, use_daemon, &request)?;
+                write_report(out, json, false, &report, || {
+                    if path.compact {
+                        report.render_compact()
+                    } else {
+                        ael_engine::render_anchor_scan_markdown(&report)
+                    }
+                })?;
                 return Ok(ExitCode::SUCCESS);
             }
             let options = ScanOptions {
                 group_by: group_by.map_or(ScanGroupBy::Auto, Into::into),
                 path: path.as_deref().map(str::to_owned),
                 section,
-                offset,
-                limit,
                 symbols,
                 internal,
                 tests,
-                git_window,
+                git_window: git_window.unwrap_or(DEFAULT_GIT_WINDOW),
             };
             if jsonl {
                 let request = CliScanJsonlRequest { options };

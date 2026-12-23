@@ -91,9 +91,32 @@ contract Vault is IVault {
         let debit = find(CORE, "Vault::_debit");
         assert_eq!(debit.map(|r| r.internal), internal.then_some(true));
     }
-    let anchors = e.scan_anchors(CORE, None, true, 0)?;
-    assert!(anchors.contains("Vault::_debit"));
-    assert!(!anchors.contains(sibling));
+    let anchors = e.scan_anchors_report(&ael_engine::AnchorScanOptions {
+        path: Some(CORE.into()),
+        internal: true,
+        ..Default::default()
+    })?;
+    assert!(
+        anchors
+            .declarations
+            .items
+            .iter()
+            .any(|row| row.qualified == "Vault::_debit")
+    );
+    assert!(
+        anchors
+            .declarations
+            .items
+            .iter()
+            .all(|row| row.file == CORE)
+    );
+    assert!(
+        !anchors
+            .declarations
+            .items
+            .iter()
+            .any(|row| row.file == sibling)
+    );
     e.pin()?;
     let base = GitRev::parse(r.commit("snapshot"))?;
     let edits = [

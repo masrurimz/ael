@@ -96,15 +96,20 @@ fn success_stdout(output: Output, args: &[&str]) -> String {
     String::from_utf8(output.stdout).expect("utf8 stdout")
 }
 
-fn portable_repo() -> TestRepo {
-    let mut repo = TestRepo::new();
+fn rust_package_repo(name: &str, edition: &str) -> TestRepo {
+    let repo = TestRepo::new();
     repo.write(
         "Cargo.toml",
-        "[package]\nname = \"portable_fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    )
-    .write("src/lib.rs", "pub fn tick() {}\n")
-    .with_kcl_mod("portable_fixture", &[])
-    .spec("system.k", PORTABLE_SYSTEM_K);
+        &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n"),
+    );
+    repo
+}
+
+fn portable_repo() -> TestRepo {
+    let mut repo = rust_package_repo("portable_fixture", "2024");
+    repo.write("src/lib.rs", "pub fn tick() {}\n")
+        .with_kcl_mod("portable_fixture", &[])
+        .spec("system.k", PORTABLE_SYSTEM_K);
     let pinned = run_ael(repo.root(), &["pin"]);
     assert!(pinned.status.success(), "{pinned:?}");
     repo.commit("feat: portable fixture");
@@ -6230,4 +6235,611 @@ fn fidelity_reports_three_way_parse_recovery_and_warns_only_when_partial() {
     );
     let clean_md = ael_stdout(clean.root(), &["scan"]);
     assert!(!clean_md.contains("! Partial index:"), "{clean_md}");
+}
+
+fn scan_json(root: &Path, args: &[&str]) -> Value {
+    serde_json::from_str(&ael_stdout(root, args)).unwrap()
+}
+
+fn piped_stdout(root: &Path, args: &[&str], input: &str) -> String {
+    let out = ael_with_stdin(root, args, input.as_bytes(), None);
+    success_stdout(out, args)
+}
+
+fn assert_scan_daemon_parity(root: &Path, args: &[&str]) -> Value {
+    let _guard = DaemonStopGuard {
+        root: root.to_path_buf(),
+    };
+    let local = ael_stdout(root, args);
+    let daemon = ael_daemon_stdout(root, args);
+    let status: Value =
+        serde_json::from_str(&ael_daemon_stdout(root, &["serve", "--status", "--json"])).unwrap();
+    assert_eq!(status["running"], true, "expected live daemon: {status}");
+    assert_eq!(daemon, local, "daemon parity mismatch for {args:?}");
+    serde_json::from_str(&daemon).unwrap()
+}
+
+#[test]
+fn scan_refs_follows_rust_reexports_aliases_tests_directions_and_daemon_parity() {
+    let repo = rust_package_repo("svc", "2021");
+    repo.write(
+        "src/config/inner.rs",
+        "pub fn reload() -> bool { true }\n#[cfg(test)] mod t { #[test] fn reload_unit() { assert!(super::reload()); } }\n",
+    )
+    .write("src/config/mod.rs", "mod inner;\npub use inner::reload;\n")
+    .write(
+        "src/admin.rs",
+        "use crate::config::reload as reload_cfg;\npub fn handle() -> bool { reload_cfg() }\n#[cfg(test)] mod t { use crate::config::reload; #[test] fn admin_check() { assert!(reload()); } }\n",
+    )
+    .write("src/lib.rs", "pub mod config;\npub mod admin;\n")
+    .write(
+        "tests/it_reload.rs",
+        "use svc::config::reload;\n#[test] fn it_works() { assert!(reload()); }\n",
+    );
+
+    let report = scan_json(
+        repo.root(),
+        &[
+            "scan",
+            "--refs",
+            "src/config/inner.rs#reload",
+            "--direction",
+            "both",
+            "--json",
+        ],
+    );
+    assert_eq!(report["target"]["kind"], "symbol");
+    assert_eq!(report["target"]["import_precision"], "symbol_reexport");
+    let admin = report["incoming_production"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["file"] == "src/admin.rs")
+        .expect("admin importer");
+    assert_eq!(admin["local_alias"], "reload_cfg");
+    assert_eq!(admin["route_kind"], "reexport");
+    assert_eq!(admin["first_hop"]["file"], "src/config/mod.rs");
+    let tests = report["incoming_tests"]["items"].as_array().unwrap();
+    assert!(tests.iter().any(|row| row["file"] == "tests/it_reload.rs"));
+    assert!(
+        tests
+            .iter()
+            .any(|row| row["file"] == "src/admin.rs" && row["is_test"] == true)
+    );
+    assert!(tests.iter().all(|row| row["file"] != "src/config/inner.rs"));
+    assert!(report.get("same_file_tests").is_none());
+
+    let out = scan_json(
+        repo.root(),
+        &[
+            "scan",
+            "--refs",
+            "src/admin.rs#handle",
+            "--direction",
+            "out",
+            "--json",
+        ],
+    );
+    assert!(
+        out["outgoing"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["file"] == "src/config/inner.rs" && row["file_scoped"] == true)
+    );
+    let in_file = scan_json(
+        repo.root(),
+        &[
+            "scan",
+            "--refs",
+            "src/admin.rs",
+            "--direction",
+            "in",
+            "--json",
+        ],
+    );
+    let both_file = scan_json(
+        repo.root(),
+        &[
+            "scan",
+            "--refs",
+            "src/admin.rs",
+            "--direction",
+            "both",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        both_file["honesty"]["resolution_counts"],
+        in_file["honesty"]["resolution_counts"]
+    );
+
+    repo.with_kcl_mod("svc", &[]).spec(
+        "system.k",
+        &ael_testkit::kcl(
+            r#"
+ael.Component("config") { title = "Config", statement = "Manages config." }
+ael.Component("admin") { title = "Admin", statement = "Handles admin.", uses = [ref.component("config")] }
+impl.Bind(ref.component("config")) { code = [impl.glob("src/config/**")] }
+impl.Bind(ref.component("admin")) { code = [impl.file("src/admin.rs"), impl.file("src/lib.rs")] }
+"#,
+        ),
+    );
+    let daemon = assert_scan_daemon_parity(
+        repo.root(),
+        &["scan", "--refs", "src/config/inner.rs#reload", "--json"],
+    );
+    assert_eq!(daemon["target"]["owners"], json!(["component.config"]));
+}
+
+#[test]
+fn scan_refs_handles_ts_barrels_enclosing_types_go_c_cuda_honesty_and_ambiguity() {
+    let ts = TestRepo::non_git();
+    ts.write("package.json", "{\"name\":\"web\"}\n")
+        .write(
+            "src/host.ts",
+            "export interface Host { id: string }\nexport class Hono { request() {} }\nexport function request() {}\n",
+        )
+        .write("src/index.ts", "export { type Host } from './host';\n")
+        .write(
+            "src/consumer.ts",
+            "import type { Host } from './index';\nexport type H = Host;\n",
+        )
+        .write("src/app.ts", "import { Hono } from './host';\nnew Hono().request();\n")
+        .write("src/other.ts", "import { request } from './host';\nrequest();\n")
+        .write("src/ns.ts", "import * as api from './host';\nnew api.Hono().request();\n")
+        .write("src/dup_a.ts", "export function collide() { return 1; }\n")
+        .write("src/dup_b.ts", "export function collide() { return 2; }\n");
+
+    let host = scan_json(ts.root(), &["scan", "--refs", "src/host.ts#Host", "--json"]);
+    assert!(
+        host["incoming_production"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["file"] == "src/consumer.ts" && row["type_only"] == true)
+    );
+
+    let method = scan_json(ts.root(), &["scan", "--refs", "Hono::request", "--json"]);
+    let incoming = method["incoming_production"]["items"].as_array().unwrap();
+    assert!(
+        incoming
+            .iter()
+            .any(|row| row["file"] == "src/app.ts" && row["precision"] == "enclosing_type")
+    );
+    assert!(
+        incoming
+            .iter()
+            .any(|row| row["file"] == "src/ns.ts" && row["precision"] == "file_fallback")
+    );
+    assert!(
+        method["file_leads"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["file"] == "src/other.ts")
+    );
+
+    let amb = run_ael(ts.root(), &["scan", "--refs", "collide"]);
+    assert_eq!(amb.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&amb.stderr);
+    assert!(
+        err.contains("src/dup_a.ts#collide") && err.contains("src/dup_b.ts#collide"),
+        "{err}"
+    );
+    assert_eq!(
+        run_ael(ts.root(), &["scan", "--refs", "missing"])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    let go = TestRepo::non_git();
+    go.write("go.mod", "module example.com/app\n\ngo 1.22\n")
+        .write(
+            "pkg/store/client.go",
+            "package store\ntype Client struct{}\nfunc (c Client) Get() int { return 1 }\n",
+        )
+        .write(
+            "pkg/app/app.go",
+            "package app\nimport \"example.com/app/store\"\nfunc Use() int { return store.Get() }\n",
+        );
+    let go_rep = scan_json(
+        go.root(),
+        &[
+            "scan",
+            "--refs",
+            "pkg/store/client.go#Client::Get",
+            "--json",
+        ],
+    );
+    assert_eq!(go_rep["incoming_production"]["total"], 0);
+    assert!(
+        go_rep["honesty"]["known_limits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|limit| limit.as_str().unwrap().contains("same-package"))
+    );
+
+    let c = TestRepo::non_git();
+    c.write("src/leaf.h", "int leaf_fn(void);\n")
+        .write("src/mid.h", "#include \"leaf.h\"\n")
+        .write(
+            "src/main.c",
+            "#include \"mid.h\"\nint main(void) { return leaf_fn(); }\n",
+        );
+    let direct = scan_json(c.root(), &["scan", "--refs", "src/mid.h", "--json"]);
+    assert_eq!(
+        direct["incoming_production"]["items"][0]["precision"],
+        "direct_include"
+    );
+    let transitive = scan_json(c.root(), &["scan", "--refs", "src/leaf.h", "--json"]);
+    assert_eq!(
+        transitive["incoming_production"]["items"][0]["precision"],
+        "transitive_include"
+    );
+
+    let cuda = TestRepo::non_git();
+    cuda.with_kcl_mod("gpu", &[]);
+    let manifest = std::fs::read_to_string(cuda.path(".ael/kcl.mod")).unwrap();
+    cuda.spec(
+        "kcl.mod",
+        &format!("{manifest}\n[ael]\nexperimental = [\"lang:cuda\"]\n"),
+    );
+    cuda.write("kernels/vec.cu", "__global__ void add_vec() {}\n");
+    let cuda_rep = scan_json(
+        cuda.root(),
+        &["scan", "--refs", "kernels/vec.cu#add_vec", "--json"],
+    );
+    assert_eq!(cuda_rep["honesty"]["unsupported_language"], true);
+}
+
+#[test]
+fn scan_anchors_rank_public_callables_first_and_keep_exact_lookups_scoped() {
+    let ts = TestRepo::non_git();
+    ts.write("package.json", "{ \"name\": \"order\" }\n");
+    let mut src = String::from("export class Client {\n");
+    for i in 1..=25 {
+        src.push_str(&format!("  private field_{i:02}: number = {i};\n"));
+    }
+    src.push_str(
+        "  public request(): number { return 1; }\n  public fetch(): number { return 2; }\n}\n",
+    );
+    ts.write("src/client.ts", &src);
+
+    let report = scan_json(
+        ts.root(),
+        &["scan", "--anchors", "--path", "src/client.ts", "--json"],
+    );
+    let names: Vec<&str> = report["declarations"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names[..2].contains(&"request") && names[..2].contains(&"fetch"),
+        "{report:#}"
+    );
+
+    let repo = rust_package_repo("rank", "2021");
+    repo.write(
+        "src/lib.rs",
+        "pub fn recall() {}\npub struct Client;\nimpl Client { pub fn call(&self) {} }\npub fn call() {}\npub(crate) fn hidden() {}\nfn private() {}\npub fn add_routes() {}\n",
+    )
+    .write("src/other.rs", "pub fn add_route() {}\n")
+    .write("src/jobs.ts", "export class Job { start() {} }\n")
+    .write("jobs/store.go", "package storage\nfunc Open() {}\n");
+
+    let browse = scan_json(
+        repo.root(),
+        &["scan", "--anchors", "--match", "call", "--json"],
+    );
+    let rows = browse["declarations"]["items"].as_array().unwrap();
+    assert_eq!(rows[0]["qualified"], "call");
+    assert_eq!(rows[1]["qualified"], "Client::call");
+    assert_eq!(rows[2]["qualified"], "recall");
+
+    let hidden = scan_json(
+        repo.root(),
+        &[
+            "scan",
+            "--anchors",
+            "--path",
+            "src/lib.rs",
+            "--match",
+            "hidden",
+            "--json",
+        ],
+    );
+    assert_eq!(hidden["declarations"]["total"], 0);
+    assert_eq!(hidden["hidden_internal_declarations"], 1);
+    let md = ael_stdout(
+        repo.root(),
+        &[
+            "scan",
+            "--anchors",
+            "--path",
+            "src/lib.rs",
+            "--match",
+            "hidden",
+        ],
+    );
+    assert!(
+        md.contains("1 internal declaration hidden; pass `--internal`"),
+        "{md}"
+    );
+
+    for (name, visibility) in [("hidden", "internal"), ("private", "private")] {
+        let exact = scan_json(
+            repo.root(),
+            &["scan", "--anchors", "--exact", name, "--json"],
+        );
+        assert_eq!(exact["declarations"]["total"], 1);
+        assert_eq!(exact["declarations"]["items"][0]["visibility"], visibility);
+    }
+    for (alias, qualified) in [("Job.start", "Job::start"), ("storage::Open", "Open")] {
+        let exact = scan_json(
+            repo.root(),
+            &["scan", "--anchors", "--exact", alias, "--json"],
+        );
+        assert_eq!(exact["declarations"]["items"][0]["qualified"], qualified);
+    }
+
+    let miss = scan_json(
+        repo.root(),
+        &[
+            "scan",
+            "--anchors",
+            "--path",
+            "src/lib.rs",
+            "--exact",
+            "add_route",
+            "--json",
+        ],
+    );
+    assert_eq!(miss["declarations"]["total"], 0);
+    assert!(miss.get("recovery").is_none());
+    let batch = scan_json(
+        repo.root(),
+        &[
+            "scan",
+            "--anchors",
+            "--target",
+            "src/lib.rs#add_route",
+            "--target",
+            "add_route",
+            "--json",
+        ],
+    );
+    let targets = &batch["targets"];
+    assert_eq!(targets[0]["status"], "not_found");
+    assert!(targets[0].get("recovery").is_none());
+    assert_eq!(targets[1]["declarations"][0]["file"], "src/other.rs");
+}
+
+#[test]
+fn scan_anchors_batch_targets_stdin_private_names_and_compact_output() {
+    let repo = rust_package_repo("batch", "2021");
+    repo.write(
+        "src/lib.rs",
+        "pub mod alt;\npub(crate) fn hidden() {}\npub fn run() {}\npub fn connect() {}\n#[cfg(test)] mod t { #[test] fn inline_ok() { super::run(); } }\n",
+    )
+    .write(
+        "src/alt.rs",
+        "pub fn run() {}\npub struct Job;\nimpl Job { pub fn start(&self) {} }\n",
+    )
+    .write("src/hono.ts", "export class Hono { #dispatch() {} }\n")
+    .write("notes.txt", "doc\n");
+    let mut tests = String::from("use batch::connect;\n");
+    for i in 0..8 {
+        tests.push_str(&format!("#[test] fn outcome_{i}() {{ connect(); }}\n"));
+    }
+    repo.write("tests/check.rs", &tests);
+
+    let args = [
+        "scan",
+        "--anchors",
+        "--json",
+        "--target",
+        "src/lib.rs#hidden",
+        "--target",
+        "run",
+    ];
+    let stdin = "\n Job::start \nsrc/alt.rs#hidden\n../bad.rs#run\nnotes.txt\nsrc/lib.rs#inline_ok\nmissing\n";
+    let no_stdin: Value = serde_json::from_str(&piped_stdout(repo.root(), &args, stdin)).unwrap();
+    assert_eq!(no_stdin["targets"].as_array().unwrap().len(), 2);
+
+    let batch: Value = serde_json::from_str(&piped_stdout(
+        repo.root(),
+        &[&args[..], &["--stdin"]].concat(),
+        stdin,
+    ))
+    .unwrap();
+    let targets = batch["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 8);
+    assert_eq!(targets[0]["status"], "resolved");
+    assert_eq!(targets[0]["declarations"][0]["visibility"], "internal");
+    assert_eq!(targets[1]["status"], "ambiguous");
+    assert_eq!(targets[2]["status"], "resolved");
+    assert_eq!(targets[3]["status"], "not_found");
+    assert_eq!(targets[4]["status"], "invalid_target");
+    assert_eq!(targets[5]["file_recipe"], "impl.file(\"notes.txt\")");
+    assert_eq!(
+        targets[6]["declarations"][0]["recipe"],
+        "impl.symbol(\"inline_ok\")"
+    );
+    assert_eq!(targets[7]["status"], "not_found");
+
+    let priv_batch = scan_json(
+        repo.root(),
+        &[
+            "scan",
+            "--anchors",
+            "--target",
+            "#dispatch",
+            "--target",
+            "src/hono.ts#Hono::#dispatch",
+            "--target",
+            "Hono.#dispatch",
+            "--json",
+        ],
+    );
+    for row in priv_batch["targets"].as_array().unwrap() {
+        assert_eq!(row["status"], "resolved", "{row}");
+        assert_eq!(row["declarations"][0]["qualified"], "Hono::#dispatch");
+    }
+
+    repo.with_kcl_mod("batch", &[]).spec(
+        "system.k",
+        &ael_testkit::kcl(
+            r#"
+ael.Component("core") { title = "Core", statement = "Core." }
+ael.Operation(ref.component("core"), "connect") { title = "Connect", statement = "Connect." }
+impl.Bind(ref.component("core")) { code = [impl.glob("src/**")] }
+impl.Bind(ref.component("core").operation("connect")) { code = [impl.symbol("connect")] }
+"#,
+        ),
+    );
+    let batch = assert_scan_daemon_parity(
+        repo.root(),
+        &[
+            "scan",
+            "--anchors",
+            "--json",
+            "--target",
+            "src/lib.rs#connect",
+        ],
+    );
+    assert_eq!(batch["total"], 1);
+    assert_eq!(
+        batch["targets"][0]["declarations"][0]["bound_by"][0]["entity"]["id"],
+        "core::connect"
+    );
+    let recipes = piped_stdout(
+        repo.root(),
+        &[
+            "scan",
+            "--anchors",
+            "--compact",
+            "--target",
+            "src/lib.rs#connect",
+            "--target",
+            "tests/check.rs#outcome_7",
+        ],
+        "",
+    );
+    let bindings: Vec<_> = recipes
+        .lines()
+        .filter(|line| line.starts_with("impl."))
+        .collect();
+    assert_eq!(
+        bindings,
+        [r#"impl.symbol("connect")"#, r#"impl.symbol("outcome_7")"#]
+    );
+    let compact = piped_stdout(
+        repo.root(),
+        &["scan", "--anchors", "--path", "src/lib.rs", "--compact"],
+        "",
+    );
+    assert!(compact.lines().any(|line| line.starts_with("impl.symbol(")));
+    let conflict = run_ael(repo.root(), &["scan", "--anchors", "--compact", "--json"]);
+    assert_eq!(conflict.status.code(), Some(2));
+}
+
+#[test]
+fn scan_files_section_shortcuts_and_complete_results() {
+    let mut repo = rust_package_repo("app", "2021");
+    repo.write("src/lib.rs", "pub mod core;\npub mod api;\n")
+        .write(
+            "src/core/mod.rs",
+            "pub fn work() -> i32 { 7 }\n#[test] fn t_work() {}\n",
+        )
+        .write(
+            "src/api/mod.rs",
+            "use crate::core::work;\npub fn serve() -> i32 { work() }\n",
+        )
+        .write("src/skip.rs", "pub fn skip() {}\n")
+        .with_kcl_mod("app", &[])
+        .spec(
+            "system.k",
+            &ael_testkit::kcl(
+                r#"
+ael.Component("core") { title = "Core", statement = "Core." }
+ael.Component("api") { title = "API", statement = "API.", uses = [ref.component("core")] }
+impl.Bind(ref.component("core")) { code = [impl.glob("src/core/**"), impl.file("src/lib.rs")] }
+impl.Bind(ref.component("api")) { code = [impl.glob("src/api/**")] }
+"#,
+            ),
+        );
+    let manifest = std::fs::read_to_string(repo.path(".ael/kcl.mod")).unwrap();
+    repo.spec(
+        "kcl.mod",
+        &format!("{manifest}\n[ael]\nignore = [\"src/skip.rs\"]\n"),
+    );
+    repo.commit("init");
+
+    let files = scan_json(repo.root(), &["scan", "--section", "files", "--json"]);
+    assert_eq!(files["files"]["total"], 3);
+    let items = files["files"]["items"].as_array().unwrap();
+    assert!(items.iter().all(|row| row["file"] != "src/skip.rs"));
+    assert!(items.iter().any(|row| {
+        row["file"] == "src/core/mod.rs"
+            && row["role"] == "production"
+            && row["components"]
+                .as_array()
+                .is_some_and(|owners| owners.contains(&json!("core")))
+    }));
+
+    for section in ["symbols", "tests"] {
+        let short = scan_json(repo.root(), &["scan", &format!("--{section}"), "--json"]);
+        let explicit = scan_json(repo.root(), &["scan", "--section", section, "--json"]);
+        assert_eq!(short, explicit, "{section}");
+        assert_eq!(short["git"]["commits_scanned"], 0, "{section}");
+    }
+
+    let daemon = assert_scan_daemon_parity(repo.root(), &["scan", "--section", "files", "--json"]);
+    assert_eq!(daemon["files"]["total"], 3);
+
+    let non_git = TestRepo::non_git();
+    non_git.write("src/base.ts", "export function shared() {}\n");
+    for i in 0..24 {
+        non_git.write(
+            &format!("src/client{i}.ts"),
+            &format!(
+                "import {{ shared }} from './base';\nexport function client{i}() {{ shared(); }}\n"
+            ),
+        );
+    }
+    for (flags, key, count) in [
+        (vec!["--section", "files"], "files", 25),
+        (vec!["--symbols"], "symbols", 25),
+        (vec!["--anchors", "--path", "src"], "declarations", 25),
+        (
+            vec!["--refs", "src/base.ts#shared"],
+            "incoming_production",
+            24,
+        ),
+    ] {
+        let mut args = vec!["scan"];
+        args.extend(flags);
+        args.push("--json");
+        let report = scan_json(non_git.root(), &args);
+        assert_eq!(
+            report[key]["items"].as_array().unwrap().len(),
+            count,
+            "{key}"
+        );
+    }
+    for removed in [
+        vec!["scan", "--limit", "1"],
+        vec!["scan", "--section", "files", "--offset", "1"],
+    ] {
+        assert_eq!(
+            run_ael(non_git.root(), &removed).status.code(),
+            Some(2),
+            "{removed:?}"
+        );
+    }
 }

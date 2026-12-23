@@ -181,6 +181,648 @@
     "title": "AgentDiagnostic",
     "type": "object"
   },
+  "AnchorScanReport": {
+    "$defs": {
+      "ActiveLanguageLimit": {
+        "additionalProperties": false,
+        "description": "Static resolution limits for one enabled language observed in this repository.",
+        "properties": {
+          "import_precision": {
+            "$ref": "#/$defs/ImportPrecisionKind"
+          },
+          "known_limits": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "language": {
+            "type": "string"
+          }
+        },
+        "required": ["language", "import_precision", "known_limits"],
+        "type": "object"
+      },
+      "AnchorBindingKind": {
+        "description": "Role of an existing spec binding referencing a symbol or label.",
+        "enum": ["code", "verifier"],
+        "type": "string"
+      },
+      "AnchorDeclRow": {
+        "additionalProperties": false,
+        "description": "One indexed declaration candidate returned by `ael scan --anchors`.",
+        "properties": {
+          "bound_by": {
+            "items": {
+              "$ref": "#/$defs/BoundByEntry"
+            },
+            "type": "array"
+          },
+          "byte_end": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "byte_start": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "colliding_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "file": {
+            "type": "string"
+          },
+          "is_test_entry": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "line_end": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line_start": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "qualified": {
+            "type": "string"
+          },
+          "recipe": {
+            "type": ["string", "null"]
+          },
+          "resolution_status": {
+            "$ref": "#/$defs/AnchorResolutionStatus"
+          },
+          "signature": {
+            "type": ["string", "null"]
+          },
+          "visibility": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "qualified",
+          "name",
+          "kind",
+          "line_start",
+          "line_end",
+          "byte_start",
+          "byte_end",
+          "visibility",
+          "is_test_entry",
+          "resolution_status"
+        ],
+        "type": "object"
+      },
+      "AnchorLabelRow": {
+        "additionalProperties": false,
+        "description": "One `@ael-label` anchor candidate in scope.",
+        "properties": {
+          "bound_by": {
+            "items": {
+              "$ref": "#/$defs/BoundByEntry"
+            },
+            "type": "array"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line_end": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line_start": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recipe": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": ["file", "tag", "line_start", "line_end", "recipe"],
+        "type": "object"
+      },
+      "AnchorPinStatus": {
+        "description": "Pin state for an anchored symbol or label in `ael scan --anchors`.",
+        "enum": ["unavailable", "match", "unpinned", "drifted"],
+        "type": "string"
+      },
+      "AnchorResolutionStatus": {
+        "description": "Uniqueness of an indexed declaration for `impl.symbol(...)` binding.",
+        "enum": ["unique", "ambiguous", "unbindable"],
+        "type": "string"
+      },
+      "AnchorTargetResult": {
+        "additionalProperties": false,
+        "properties": {
+          "declarations": {
+            "items": {
+              "$ref": "#/$defs/AnchorDeclRow"
+            },
+            "type": "array"
+          },
+          "error": {
+            "type": ["string", "null"]
+          },
+          "file_recipe": {
+            "type": ["string", "null"]
+          },
+          "status": {
+            "$ref": "#/$defs/AnchorTargetStatus"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": ["target", "status", "declarations"],
+        "type": "object"
+      },
+      "AnchorTargetStatus": {
+        "enum": ["resolved", "ambiguous", "not_found", "invalid_target"],
+        "type": "string"
+      },
+      "BoundByEntry": {
+        "additionalProperties": false,
+        "description": "Existing entity binding referencing an indexed declaration or label.",
+        "properties": {
+          "entity": {
+            "$ref": "#/$defs/EntityKey"
+          },
+          "kind": {
+            "$ref": "#/$defs/AnchorBindingKind"
+          },
+          "pin_state": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AnchorPinStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["entity", "kind"],
+        "type": "object"
+      },
+      "DisabledLanguageRow": {
+        "additionalProperties": false,
+        "description": "Source language present in non-ignored repository files whose adapter is compiled but disabled.",
+        "properties": {
+          "feature_gate": {
+            "type": "string"
+          },
+          "file_count": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "language": {
+            "type": "string"
+          }
+        },
+        "required": ["language", "feature_gate", "file_count"],
+        "type": "object"
+      },
+      "EntityId": {
+        "description": "Validated non-empty canonical entity slug (`Entity.id`).",
+        "type": "string"
+      },
+      "EntityKey": {
+        "additionalProperties": false,
+        "description": "Stable canonical identifier for an entity across renames and file moves.",
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/EntityId"
+          },
+          "kind": {
+            "$ref": "#/$defs/EntityKind"
+          }
+        },
+        "required": ["kind", "id"],
+        "type": "object"
+      },
+      "EntityKind": {
+        "description": "The 13 canonical entity kinds in AEL.",
+        "enum": [
+          "requirement",
+          "constraint",
+          "invariant",
+          "measure",
+          "component",
+          "interface",
+          "state",
+          "operation",
+          "flow",
+          "config",
+          "decision",
+          "tradeoff",
+          "assumption"
+        ],
+        "type": "string"
+      },
+      "FidelitySample": {
+        "additionalProperties": false,
+        "description": "An unparsed file or import resolution issue.",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": ["integer", "null"]
+          }
+        },
+        "required": ["file", "detail"],
+        "type": "object"
+      },
+      "Findings_AnchorDeclRow": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/AnchorDeclRow"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "items"],
+        "type": "object"
+      },
+      "ImportPrecisionKind": {
+        "description": "Import resolution granularity supported by a language pack without an LSP.",
+        "oneOf": [
+          {
+            "const": "symbol_reexport",
+            "description": "Named symbol imports plus re-export forwarding (e.g. `pub use`, barrels, `__init__.py`).",
+            "type": "string"
+          },
+          {
+            "const": "symbol",
+            "description": "Named symbol or package/class imports without re-export forwarding.",
+            "type": "string"
+          },
+          {
+            "const": "file",
+            "description": "File- or namespace-level import routing.",
+            "type": "string"
+          },
+          {
+            "const": "transitive_include",
+            "description": "Transitive `#include` reachability (C).",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "Declarations and labels only; imports are not resolved.",
+            "type": "string"
+          }
+        ]
+      },
+      "IndexFidelity": {
+        "additionalProperties": false,
+        "description": "Honest accounting of what AEL's AST index covered, could not parse, or could not resolve.",
+        "properties": {
+          "coverage_denominator_note": {
+            "type": "string"
+          },
+          "disabled_languages": {
+            "items": {
+              "$ref": "#/$defs/DisabledLanguageRow"
+            },
+            "type": "array"
+          },
+          "ignored_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "import_resolution": {
+            "$ref": "#/$defs/ResolutionIssueCounts"
+          },
+          "indexed_production_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "indexed_test_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "issue_samples": {
+            "items": {
+              "$ref": "#/$defs/FidelitySample"
+            },
+            "type": "array"
+          },
+          "language_limits": {
+            "items": {
+              "$ref": "#/$defs/ActiveLanguageLimit"
+            },
+            "type": "array"
+          },
+          "lowering_issue_files": {
+            "default": 0,
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lowering_issue_samples": {
+            "items": {
+              "$ref": "#/$defs/FidelitySample"
+            },
+            "type": "array"
+          },
+          "parse_failed_files": {
+            "default": 0,
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "parse_failed_samples": {
+            "items": {
+              "$ref": "#/$defs/FidelitySample"
+            },
+            "type": "array"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "syntax_recovered_files": {
+            "default": 0,
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "syntax_recovered_samples": {
+            "items": {
+              "$ref": "#/$defs/SyntaxRecoverySample"
+            },
+            "type": "array"
+          },
+          "unparsed_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "partial",
+          "scope",
+          "indexed_production_files",
+          "indexed_test_files",
+          "ignored_files",
+          "unparsed_files",
+          "parse_failed_files",
+          "syntax_recovered_files",
+          "lowering_issue_files",
+          "import_resolution",
+          "coverage_denominator_note"
+        ],
+        "type": "object"
+      },
+      "MacroTestSuiteRow": {
+        "additionalProperties": false,
+        "description": "Test-role file with zero indexed test entries (e.g. macro-generated test suites).",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "recipe": {
+            "type": "string"
+          }
+        },
+        "required": ["file", "note", "recipe"],
+        "type": "object"
+      },
+      "ResolutionIssueCounts": {
+        "additionalProperties": false,
+        "description": "Deterministic per-snapshot import resolution counts across indexed production files.",
+        "properties": {
+          "ambiguous": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolved_file": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolved_symbol": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unresolved_internal": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unsupported": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "resolved_symbol",
+          "resolved_file",
+          "unresolved_internal",
+          "ambiguous",
+          "truncated",
+          "unsupported"
+        ],
+        "type": "object"
+      },
+      "SyntaxRecoverySample": {
+        "additionalProperties": false,
+        "description": "Summary of one file whose tree-sitter parse reported syntax errors.",
+        "properties": {
+          "error_nodes": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          },
+          "first_error_line": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "intersects_declaration_header": {
+            "type": "boolean"
+          },
+          "missing_nodes": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retained_declarations": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file",
+          "first_error_line",
+          "error_nodes",
+          "missing_nodes",
+          "retained_declarations",
+          "intersects_declaration_header"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Structured report returned by `ael scan --anchors`.",
+    "properties": {
+      "declarations": {
+        "$ref": "#/$defs/Findings_AnchorDeclRow"
+      },
+      "fidelity": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/IndexFidelity"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "files_scanned": {
+        "format": "uint",
+        "maximum": 18446744073709551615,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "hidden_internal_declarations": {
+        "default": 0,
+        "format": "uint",
+        "maximum": 18446744073709551615,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "labels": {
+        "items": {
+          "$ref": "#/$defs/AnchorLabelRow"
+        },
+        "type": "array"
+      },
+      "macro_suites": {
+        "items": {
+          "$ref": "#/$defs/MacroTestSuiteRow"
+        },
+        "type": "array"
+      },
+      "non_ast_recipes": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "owners": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "scope": {
+        "type": "string"
+      },
+      "targets": {
+        "items": {
+          "$ref": "#/$defs/AnchorTargetResult"
+        },
+        "type": "array"
+      },
+      "total": {
+        "format": "uint",
+        "maximum": 18446744073709551615,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "unbound_symbols": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": ["total", "scope", "files_scanned", "declarations", "hidden_internal_declarations"],
+    "title": "AnchorScanReport",
+    "type": "object"
+  },
   "CheckReport": {
     "$defs": {
       "AgentDiagnostic": {
@@ -6259,6 +6901,357 @@
     "title": "MapReport",
     "type": "object"
   },
+  "RefsScanReport": {
+    "$defs": {
+      "Findings_RefSiteRow": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/RefSiteRow"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "items"],
+        "type": "object"
+      },
+      "ImportPrecisionKind": {
+        "description": "Import resolution granularity supported by a language pack without an LSP.",
+        "oneOf": [
+          {
+            "const": "symbol_reexport",
+            "description": "Named symbol imports plus re-export forwarding (e.g. `pub use`, barrels, `__init__.py`).",
+            "type": "string"
+          },
+          {
+            "const": "symbol",
+            "description": "Named symbol or package/class imports without re-export forwarding.",
+            "type": "string"
+          },
+          {
+            "const": "file",
+            "description": "File- or namespace-level import routing.",
+            "type": "string"
+          },
+          {
+            "const": "transitive_include",
+            "description": "Transitive `#include` reachability (C).",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "Declarations and labels only; imports are not resolved.",
+            "type": "string"
+          }
+        ]
+      },
+      "RefFirstHop": {
+        "additionalProperties": false,
+        "description": "First forwarding hop traversed by a re-export or transitive include.",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["file", "line"],
+        "type": "object"
+      },
+      "RefPrecision": {
+        "description": "Precision at which an import site matched the queried target.",
+        "enum": [
+          "symbol",
+          "enclosing_type",
+          "file_fallback",
+          "direct_include",
+          "transitive_include"
+        ],
+        "type": "string"
+      },
+      "RefRouteKind": {
+        "description": "Architectural route kind preserved independently of symbol/file precision.",
+        "enum": ["direct", "reexport", "transitive_include"],
+        "type": "string"
+      },
+      "RefSiteRow": {
+        "additionalProperties": false,
+        "description": "One incoming or outgoing import site returned by `ael scan --refs`.",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "file_scoped": {
+            "default": false,
+            "description": "True on outgoing symbol queries when imports are attributed to the enclosing file rather\nthan individual function bodies.",
+            "type": "boolean"
+          },
+          "first_hop": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RefFirstHop"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "imported_name": {
+            "type": "string"
+          },
+          "is_ignored_test": {
+            "default": false,
+            "type": "boolean"
+          },
+          "is_test": {
+            "type": "boolean"
+          },
+          "line": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "local_alias": {
+            "type": ["string", "null"]
+          },
+          "owners": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "precision": {
+            "$ref": "#/$defs/RefPrecision"
+          },
+          "route_kind": {
+            "$ref": "#/$defs/RefRouteKind"
+          },
+          "type_only": {
+            "type": ["boolean", "null"]
+          }
+        },
+        "required": [
+          "file",
+          "line",
+          "is_test",
+          "is_ignored_test",
+          "imported_name",
+          "route_kind",
+          "precision",
+          "file_scoped"
+        ],
+        "type": "object"
+      },
+      "RefTargetInfo": {
+        "additionalProperties": false,
+        "description": "Resolved target metadata for `ael scan --refs`.",
+        "properties": {
+          "canonical": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "import_precision": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ImportPrecisionKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/$defs/RefTargetKind"
+          },
+          "language": {
+            "type": ["string", "null"]
+          },
+          "line_end": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "line_start": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "owners": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "qualified": {
+            "type": ["string", "null"]
+          },
+          "resolution_note": {
+            "type": ["string", "null"]
+          },
+          "symbol_kind": {
+            "type": ["string", "null"]
+          },
+          "visibility": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["canonical", "kind", "file"],
+        "type": "object"
+      },
+      "RefTargetKind": {
+        "description": "Kind of queried target in `ael scan --refs`.",
+        "enum": ["file", "symbol"],
+        "type": "string"
+      },
+      "RefsDirection": {
+        "description": "Traversal direction for `ael scan --refs`.",
+        "enum": ["in", "out", "both"],
+        "type": "string"
+      },
+      "RefsHonesty": {
+        "additionalProperties": false,
+        "description": "Mandatory honesty and resolution-uncertainty block attached to every `ael scan --refs` report.",
+        "properties": {
+          "known_limits": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resolution_counts": {
+            "$ref": "#/$defs/ResolutionIssueCounts"
+          },
+          "scope_note": {
+            "type": "string"
+          },
+          "target_language_precision": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ImportPrecisionKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unsupported_language": {
+            "type": "boolean"
+          }
+        },
+        "required": ["scope_note", "known_limits", "resolution_counts", "unsupported_language"],
+        "type": "object"
+      },
+      "ResolutionIssueCounts": {
+        "additionalProperties": false,
+        "description": "Deterministic per-snapshot import resolution counts across indexed production files.",
+        "properties": {
+          "ambiguous": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolved_file": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolved_symbol": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unresolved_internal": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unsupported": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "resolved_symbol",
+          "resolved_file",
+          "unresolved_internal",
+          "ambiguous",
+          "truncated",
+          "unsupported"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Structured report returned by `ael scan --refs`.",
+    "properties": {
+      "direction": {
+        "$ref": "#/$defs/RefsDirection"
+      },
+      "file_leads": {
+        "$ref": "#/$defs/Findings_RefSiteRow",
+        "default": {
+          "items": [],
+          "total": 0
+        }
+      },
+      "honesty": {
+        "$ref": "#/$defs/RefsHonesty"
+      },
+      "incoming_production": {
+        "$ref": "#/$defs/Findings_RefSiteRow"
+      },
+      "incoming_tests": {
+        "$ref": "#/$defs/Findings_RefSiteRow"
+      },
+      "outgoing": {
+        "$ref": "#/$defs/Findings_RefSiteRow"
+      },
+      "target": {
+        "$ref": "#/$defs/RefTargetInfo"
+      }
+    },
+    "required": [
+      "target",
+      "direction",
+      "incoming_production",
+      "incoming_tests",
+      "file_leads",
+      "outgoing",
+      "honesty"
+    ],
+    "title": "RefsScanReport",
+    "type": "object"
+  },
   "RenderedContext": {
     "$defs": {
       "AssumptionRef": {
@@ -9114,6 +10107,177 @@
         "required": ["file", "detail"],
         "type": "object"
       },
+      "Findings_BuildUnit": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/BuildUnit"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "items"],
+        "type": "object"
+      },
+      "Findings_GitHotspotRow": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/GitHotspotRow"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "items"],
+        "type": "object"
+      },
+      "Findings_GroupExternalImports": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/GroupExternalImports"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "items"],
+        "type": "object"
+      },
+      "Findings_GroupScanRow": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/GroupScanRow"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "items"],
+        "type": "object"
+      },
+      "Findings_NeutralOneWayEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/NeutralOneWayEdge"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "items"],
+        "type": "object"
+      },
+      "Findings_ScanCoChangeRow": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/ScanCoChangeRow"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "items"],
+        "type": "object"
+      },
+      "Findings_ScanFileRow": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/ScanFileRow"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "items"],
+        "type": "object"
+      },
+      "Findings_ScanSymbolRow": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/ScanSymbolRow"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "items"],
+        "type": "object"
+      },
+      "Findings_ScanTestLinkRow": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/ScanTestLinkRow"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["total", "items"],
+        "type": "object"
+      },
       "GitHistoryStatus": {
         "additionalProperties": false,
         "description": "Availability and coverage metadata for Git behavioral analysis.",
@@ -9199,16 +10363,9 @@
               "type": "string"
             },
             "type": "array"
-          },
-          "total_imports": {
-            "default": 0,
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
           }
         },
-        "required": ["group", "imports", "total_imports"],
+        "required": ["group", "imports"],
         "type": "object"
       },
       "GroupScanRow": {
@@ -9482,286 +10639,6 @@
         "required": ["from", "to", "importing_files", "samples", "precision"],
         "type": "object"
       },
-      "PagedSection_BuildUnit": {
-        "additionalProperties": false,
-        "description": "Paginated slice of a ranked section, preserving total row count and continuation metadata.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/$defs/BuildUnit"
-            },
-            "type": "array"
-          },
-          "limit": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "next_command": {
-            "type": ["string", "null"]
-          },
-          "offset": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "total": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": ["total", "offset", "limit", "items"],
-        "type": "object"
-      },
-      "PagedSection_GitHotspotRow": {
-        "additionalProperties": false,
-        "description": "Paginated slice of a ranked section, preserving total row count and continuation metadata.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/$defs/GitHotspotRow"
-            },
-            "type": "array"
-          },
-          "limit": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "next_command": {
-            "type": ["string", "null"]
-          },
-          "offset": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "total": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": ["total", "offset", "limit", "items"],
-        "type": "object"
-      },
-      "PagedSection_GroupExternalImports": {
-        "additionalProperties": false,
-        "description": "Paginated slice of a ranked section, preserving total row count and continuation metadata.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/$defs/GroupExternalImports"
-            },
-            "type": "array"
-          },
-          "limit": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "next_command": {
-            "type": ["string", "null"]
-          },
-          "offset": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "total": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": ["total", "offset", "limit", "items"],
-        "type": "object"
-      },
-      "PagedSection_GroupScanRow": {
-        "additionalProperties": false,
-        "description": "Paginated slice of a ranked section, preserving total row count and continuation metadata.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/$defs/GroupScanRow"
-            },
-            "type": "array"
-          },
-          "limit": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "next_command": {
-            "type": ["string", "null"]
-          },
-          "offset": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "total": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": ["total", "offset", "limit", "items"],
-        "type": "object"
-      },
-      "PagedSection_NeutralOneWayEdge": {
-        "additionalProperties": false,
-        "description": "Paginated slice of a ranked section, preserving total row count and continuation metadata.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/$defs/NeutralOneWayEdge"
-            },
-            "type": "array"
-          },
-          "limit": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "next_command": {
-            "type": ["string", "null"]
-          },
-          "offset": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "total": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": ["total", "offset", "limit", "items"],
-        "type": "object"
-      },
-      "PagedSection_ScanCoChangeRow": {
-        "additionalProperties": false,
-        "description": "Paginated slice of a ranked section, preserving total row count and continuation metadata.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/$defs/ScanCoChangeRow"
-            },
-            "type": "array"
-          },
-          "limit": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "next_command": {
-            "type": ["string", "null"]
-          },
-          "offset": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "total": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": ["total", "offset", "limit", "items"],
-        "type": "object"
-      },
-      "PagedSection_ScanSymbolRow": {
-        "additionalProperties": false,
-        "description": "Paginated slice of a ranked section, preserving total row count and continuation metadata.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/$defs/ScanSymbolRow"
-            },
-            "type": "array"
-          },
-          "limit": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "next_command": {
-            "type": ["string", "null"]
-          },
-          "offset": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "total": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": ["total", "offset", "limit", "items"],
-        "type": "object"
-      },
-      "PagedSection_ScanTestLinkRow": {
-        "additionalProperties": false,
-        "description": "Paginated slice of a ranked section, preserving total row count and continuation metadata.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/$defs/ScanTestLinkRow"
-            },
-            "type": "array"
-          },
-          "limit": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "next_command": {
-            "type": ["string", "null"]
-          },
-          "offset": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "total": {
-            "format": "uint",
-            "maximum": 18446744073709551615,
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": ["total", "offset", "limit", "items"],
-        "type": "object"
-      },
       "ResolutionIssueCounts": {
         "additionalProperties": false,
         "description": "Deterministic per-snapshot import resolution counts across indexed production files.",
@@ -9838,6 +10715,32 @@
           }
         },
         "required": ["file_a", "file_b", "shared_commits", "jaccard", "has_import"],
+        "type": "object"
+      },
+      "ScanFileRow": {
+        "additionalProperties": false,
+        "description": "One file in the ownership denominator, including explicitly tracked assets.",
+        "properties": {
+          "components": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "file": {
+            "type": "string"
+          },
+          "indexed": {
+            "type": "boolean"
+          },
+          "language": {
+            "type": ["string", "null"]
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": ["file", "role", "language", "components", "indexed"],
         "type": "object"
       },
       "ScanGroupBy": {
@@ -9966,13 +10869,13 @@
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
-    "description": "Bounded, neutral repository scan report (`ael scan`).",
+    "description": "Repository scan report (`ael scan`).",
     "properties": {
       "build_units": {
-        "$ref": "#/$defs/PagedSection_BuildUnit"
+        "$ref": "#/$defs/Findings_BuildUnit"
       },
       "cochanges": {
-        "$ref": "#/$defs/PagedSection_ScanCoChangeRow"
+        "$ref": "#/$defs/Findings_ScanCoChangeRow"
       },
       "configured_ignores": {
         "items": {
@@ -9987,7 +10890,7 @@
         "type": "array"
       },
       "external_imports": {
-        "$ref": "#/$defs/PagedSection_GroupExternalImports"
+        "$ref": "#/$defs/Findings_GroupExternalImports"
       },
       "fidelity": {
         "anyOf": [
@@ -10005,6 +10908,16 @@
         "minimum": 0,
         "type": "integer"
       },
+      "files": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Findings_ScanFileRow"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "git": {
         "$ref": "#/$defs/GitHistoryStatus"
       },
@@ -10012,13 +10925,13 @@
         "$ref": "#/$defs/ScanGroupBy"
       },
       "groups": {
-        "$ref": "#/$defs/PagedSection_GroupScanRow"
+        "$ref": "#/$defs/Findings_GroupScanRow"
       },
       "has_c_files": {
         "type": "boolean"
       },
       "hotspots": {
-        "$ref": "#/$defs/PagedSection_GitHotspotRow"
+        "$ref": "#/$defs/Findings_GitHotspotRow"
       },
       "ignore_summary": {
         "type": ["string", "null"]
@@ -10033,7 +10946,7 @@
         "$ref": "#/$defs/ManifestFacts"
       },
       "one_way_edges": {
-        "$ref": "#/$defs/PagedSection_NeutralOneWayEdge"
+        "$ref": "#/$defs/Findings_NeutralOneWayEdge"
       },
       "path_prefix": {
         "type": ["string", "null"]
@@ -10062,7 +10975,7 @@
       "symbols": {
         "anyOf": [
           {
-            "$ref": "#/$defs/PagedSection_ScanSymbolRow"
+            "$ref": "#/$defs/Findings_ScanSymbolRow"
           },
           {
             "type": "null"
@@ -10072,7 +10985,7 @@
       "tests": {
         "anyOf": [
           {
-            "$ref": "#/$defs/PagedSection_ScanTestLinkRow"
+            "$ref": "#/$defs/Findings_ScanTestLinkRow"
           },
           {
             "type": "null"

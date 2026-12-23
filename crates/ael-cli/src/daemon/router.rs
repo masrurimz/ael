@@ -28,8 +28,8 @@ use tokio::sync::{Mutex, Notify};
 
 use super::protocol::{
     ApiErrorEnvelope, CliAnchorScanRequest, CliContextRequest, CliContractsRequest, CliDiffRequest,
-    CliHistoryRequest, CliMapRequest, CliPinRequest, CliRpc, CliScanJsonlRequest, CliScanRequest,
-    CliShowRequest, DaemonInfo,
+    CliHistoryRequest, CliMapRequest, CliPinRequest, CliRefsScanRequest, CliRpc,
+    CliScanJsonlRequest, CliScanRequest, CliShowRequest, DaemonInfo,
 };
 
 type EngineSlot = Arc<Mutex<Option<Engine>>>;
@@ -242,6 +242,10 @@ pub(crate) fn build_uds_router(state: Arc<DaemonState>) -> Router {
         .route(
             CliAnchorScanRequest::PATH,
             post(cli_rpc::<CliAnchorScanRequest>),
+        )
+        .route(
+            CliRefsScanRequest::PATH,
+            post(cli_rpc::<CliRefsScanRequest>),
         )
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .merge(api_router())

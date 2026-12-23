@@ -28,7 +28,7 @@ const entity = {
   },
 };
 const file = { contract: { corpus_status: 'complete', items: [] } };
-const empty = { items: [], limit: 10, offset: 0, total: 0 };
+const empty = { items: [], total: 0 };
 const bundle = {
   graph: { matches: [], query: '', view: 'query' },
   map: {

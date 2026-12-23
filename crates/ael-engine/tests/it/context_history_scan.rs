@@ -789,7 +789,6 @@ fn scan_counts_go_and_python_importers_per_package_level_name() {
     let scan = engine
         .scan_report(&ael_engine::ScanOptions {
             symbols: true,
-            limit: 100,
             ..Default::default()
         })
         .unwrap();

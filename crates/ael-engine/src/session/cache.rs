@@ -422,6 +422,14 @@ impl LiveCache {
         self.index.as_ref().map(|c| c.index.as_ref())
     }
 
+    pub(super) fn index_arc(&self) -> Arc<SymbolIndex> {
+        self.index
+            .as_ref()
+            .expect("live index loaded")
+            .index
+            .clone()
+    }
+
     pub(super) fn snapshot(&self) -> Arc<SourceSnapshot> {
         self.index
             .as_ref()

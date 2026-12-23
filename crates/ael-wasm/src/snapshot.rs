@@ -100,10 +100,8 @@ pub struct CheckReport {
 }
 
 #[derive(Debug, Default, Serialize)]
-struct EmptyPagedSection {
+struct EmptyFindings {
     total: usize,
-    offset: usize,
-    limit: usize,
     items: Vec<serde_json::Value>,
 }
 
@@ -121,12 +119,12 @@ pub struct RepoScan {
     has_c_files: bool,
     git: GitHistoryStatus,
     manifests: EmptyManifestFacts,
-    build_units: EmptyPagedSection,
-    groups: EmptyPagedSection,
-    one_way_edges: EmptyPagedSection,
-    external_imports: EmptyPagedSection,
-    hotspots: EmptyPagedSection,
-    cochanges: EmptyPagedSection,
+    build_units: EmptyFindings,
+    groups: EmptyFindings,
+    one_way_edges: EmptyFindings,
+    external_imports: EmptyFindings,
+    hotspots: EmptyFindings,
+    cochanges: EmptyFindings,
 }
 
 // ---------------------------------------------------------------------------
@@ -247,12 +245,12 @@ pub(crate) fn build_bundle(root: &Path, ws: &Workspace, git: GitMetadata) -> Wor
             has_c_files: false,
             git: GitHistoryStatus::default(),
             manifests: EmptyManifestFacts::default(),
-            build_units: EmptyPagedSection::default(),
-            groups: EmptyPagedSection::default(),
-            one_way_edges: EmptyPagedSection::default(),
-            external_imports: EmptyPagedSection::default(),
-            hotspots: EmptyPagedSection::default(),
-            cochanges: EmptyPagedSection::default(),
+            build_units: EmptyFindings::default(),
+            groups: EmptyFindings::default(),
+            one_way_edges: EmptyFindings::default(),
+            external_imports: EmptyFindings::default(),
+            hotspots: EmptyFindings::default(),
+            cochanges: EmptyFindings::default(),
         },
         revisions: GitRevisions::default(),
         git: GitState {

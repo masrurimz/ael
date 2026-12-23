@@ -1,11 +1,10 @@
-//! `ael scan` and `ael vet` print a continuation command (`next_command`) the reader is
-//! expected to copy into a shell. Every argument in it has to survive that copy: a path or a
-//! component name with a space stays one argument, and an ordinary one is printed unchanged.
+//! `ael vet` prints a continuation command (`next_command`) the reader is expected to copy
+//! into a shell. Every argument in it has to survive that copy: a component name with a space
+//! stays one argument, and an ordinary one is printed unchanged.
 
-use std::path::Path;
 use std::process::Command;
 
-use ael_engine::{Engine, EngineConfig, ScanGroupBy, ScanOptions, VetOptions};
+use ael_engine::{Engine, EngineConfig, VetOptions};
 
 /// The arguments a POSIX shell would pass for `command`, without running the program.
 fn shell_words(command: &str) -> Vec<String> {
@@ -39,59 +38,6 @@ fn repo_with_spaced_dir() -> ael_testkit::TestRepo {
         repo.write(rel, body);
     }
     repo
-}
-
-/// One `groups` page per file, so the section always has a continuation command.
-fn scan_groups_command(root: &Path, path: &str) -> String {
-    let mut engine = Engine::new(EngineConfig::new(root)).expect("engine");
-    let report = engine
-        .scan_report(&ScanOptions {
-            group_by: ScanGroupBy::File,
-            path: Some(path.to_owned()),
-            limit: 1,
-            ..Default::default()
-        })
-        .expect("scan");
-    report
-        .groups
-        .next_command
-        .expect("a path with three files and limit 1 continues")
-}
-
-#[test]
-fn scan_continues_a_path_with_a_space_as_one_argument() {
-    let repo = repo_with_spaced_dir();
-    let command = scan_groups_command(repo.root(), "src/spec dir");
-
-    assert!(command.contains("'src/spec dir'"), "{command}");
-    assert_eq!(
-        shell_words(&command),
-        [
-            "ael",
-            "scan",
-            "--section",
-            "groups",
-            "--offset",
-            "1",
-            "--limit",
-            "1",
-            "--group-by",
-            "file",
-            "--path",
-            "src/spec dir",
-        ]
-    );
-}
-
-#[test]
-fn scan_continues_an_ordinary_path_unchanged() {
-    let repo = repo_with_spaced_dir();
-    let command = scan_groups_command(repo.root(), "src/plain");
-
-    assert_eq!(
-        command,
-        "ael scan --section groups --offset 1 --limit 1 --group-by file --path src/plain"
-    );
 }
 
 #[test]

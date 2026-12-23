@@ -41,9 +41,9 @@ use crate::error::{EngineError, EngineResult};
 use crate::features::{build_base_index_config, build_head_index_config};
 use crate::git::{DiffTarget, GitBehaviorReport, GitRepo, GitRev, resolve_commit_tree};
 use crate::history::HistoryReport;
-use crate::ignore::{collect_git_behavior_files, is_cochanged_test_candidate};
+use crate::ignore::collect_git_behavior_files;
 use crate::manifests::ManifestFacts;
-use crate::scan::{RepoScan, ScanOptions, render_scan_jsonl, test_to_prod_import_links};
+use crate::scan::{RepoScan, ScanOptions, render_scan_jsonl};
 pub use crate::session::cache::SharedEngineCache;
 use crate::session::cache::{CheckInputs, GitRevCache, LiveCache};
 use crate::spec_fs::{SpecDir, UnsupportedPinScheme};
@@ -1002,26 +1002,58 @@ impl Engine {
         )
     }
 
-    /// Build a bounded, neutral repository scan with grouping, paging, Git churn/co-change,
+    /// Build a repository scan with grouping, Git churn/co-change,
     /// manifest discovery, and opt-in `--symbols` / `--tests`.
     ///
     /// # Errors
     /// Returns an error if `.ael/kcl.mod` exists and cannot be parsed, or `--section` is invalid.
     pub fn scan_report(&mut self, opts: &ScanOptions) -> EngineResult<RepoScan> {
-        self.with_scan_inputs(
-            opts.git_window,
-            |root, index, repo_files, git, bound, ignores| {
-                let manifests = ManifestFacts::from_index(root, index);
-                let mut report =
-                    RepoScan::build(index, &manifests, git, bound, ignores.patterns(), opts)?;
+        let section = opts.selected_section()?;
+        let git_window = if crate::scan::uses_history(section) {
+            opts.git_window
+        } else {
+            0
+        };
+        self.with_scan_inputs(git_window, |root, index, repo_files, git, bound, config| {
+            let manifests = ManifestFacts::from_index(root, index);
+            let assets = if section == Some("files") && !config.track_assets.is_empty() {
+                let tracked = crate::features::asset_matcher(&config.track_assets)?;
+                repo_files
+                    .paths()
+                    .filter(|file| {
+                        !index.contains_file(file)
+                            && !config.exclude.is_ignored(file)
+                            && tracked.is_match(file)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut report = RepoScan::build_with_assets(
+                index,
+                &manifests,
+                git,
+                bound,
+                config.exclude.patterns(),
+                opts,
+                &assets,
+            )?;
+            if !report.uses_history() && opts.git_window != 0 {
+                // Report availability without walking commits or collecting co-changes.
+                let repo = GitRepo::new(root).open_repo().ok();
+                report.git.disabled = false;
+                report.git.git_available = repo.is_some();
+                report.git.shallow = repo.is_some_and(|r| r.is_shallow().unwrap_or(false));
+            }
+            if matches!(section, None | Some("fidelity" | "symbols" | "tests")) {
                 report.fidelity = Some(crate::fidelity::IndexFidelity::compute(
                     index,
                     Some(repo_files),
-                    ignores,
+                    &config.exclude,
                 ));
-                Ok(report)
-            },
-        )
+            }
+            Ok(report)
+        })
     }
 
     /// Stream normalized relational rows (`--jsonl`) for ad-hoc agent slicing.
@@ -1043,18 +1075,7 @@ impl Engine {
         )
     }
 
-    fn with_scan_inputs<R>(
-        &mut self,
-        git_window: usize,
-        render: impl FnOnce(
-            &Path,
-            &SymbolIndex,
-            &RepoFiles,
-            &GitBehaviorReport,
-            Option<&BoundWorkspace<'_>>,
-            &IgnoreFilter,
-        ) -> EngineResult<R>,
-    ) -> EngineResult<R> {
+    fn load_scan_index(&mut self) -> EngineResult<(IndexConfig, bool)> {
         let config = manifest_index_config(&self.ael_dir)?;
         let loaded = self.ael_dir.is_dir()
             && ael_kcl::has_authored_files(&self.ael_dir).unwrap_or(false)
@@ -1065,26 +1086,62 @@ impl Engine {
         if !loaded {
             self.live.ensure_index(&self.config.repo_root, &config)?;
         }
-        let all_files = self.git_behavior_files(&config.exclude);
-        let git = self.cached_git_behavior(&all_files, git_window);
-        let index = self.live.index().expect("live index loaded");
+        Ok((config, loaded))
+    }
+
+    fn with_scan_inputs<R>(
+        &mut self,
+        git_window: usize,
+        render: impl FnOnce(
+            &Path,
+            &SymbolIndex,
+            &RepoFiles,
+            &GitBehaviorReport,
+            Option<&BoundWorkspace<'_>>,
+            &IndexConfig,
+        ) -> EngineResult<R>,
+    ) -> EngineResult<R> {
+        let (config, loaded) = self.load_scan_index()?;
+        let index = self.live.index_arc();
+        let git = if git_window == 0 {
+            GitBehaviorReport::disabled()
+        } else {
+            let production = index.parsed_files().map(str::to_owned).collect();
+            self.cached_git_behavior(&production, git_window)
+        };
         let repo_files = &self.live.snapshot().files;
         let bound = loaded.then(|| self.bound_live());
         render(
             &self.config.repo_root,
-            index,
+            &index,
             repo_files,
             &git,
             bound.as_ref(),
-            &config.exclude,
+            &config,
         )
     }
 
-    /// Render paste-ready anchors for an existing repository file or small directory prefix.
+    /// Resolve import-level incoming and/or outgoing references for a file or symbol (`ael scan --refs`).
     ///
     /// # Errors
-    /// Returns an error if the path is outside the workspace, does not exist, or if the
-    /// repository's ignore configuration cannot be read.
+    /// Returns [`EngineError::InvalidInput`] if the target is missing or ambiguous, or if
+    /// `.ael/kcl.mod` cannot be parsed.
+    pub fn scan_refs_report(
+        &mut self,
+        opts: &crate::refs::RefsScanOptions,
+    ) -> EngineResult<crate::refs::RefsScanReport> {
+        self.with_scan_inputs(0, |root, index, _, _, bound, config| {
+            crate::refs::build_refs_report(root, index, bound, &config.exclude, opts)
+        })
+    }
+
+    /// Render paste-ready anchors for a repository path.
+    ///
+    /// Compatibility wrapper around [`Self::scan_anchors_report`] for the bound engine API.
+    ///
+    /// # Errors
+    /// Returns an error if the path is outside the workspace, does not exist, or if
+    /// `.ael/kcl.mod` cannot be parsed.
     pub fn scan_anchors(
         &mut self,
         path: &str,
@@ -1092,108 +1149,81 @@ impl Engine {
         include_internal: bool,
         git_window: usize,
     ) -> EngineResult<String> {
+        let _ = git_window;
+        let report = self.scan_anchors_report(&crate::anchor_recipe::AnchorScanOptions {
+            path: Some(path.to_owned()),
+            match_name: name.map(str::to_owned),
+            internal: include_internal,
+            ..Default::default()
+        })?;
+        Ok(crate::anchor_recipe::render_anchor_scan_markdown(&report))
+    }
+
+    /// Resolve matching declarations, labels and file anchors.
+    ///
+    /// # Errors
+    /// Returns an error if `--path` escapes or does not exist in the repository, or if
+    /// `.ael/kcl.mod` cannot be parsed.
+    pub fn scan_anchors_report(
+        &mut self,
+        opts: &crate::anchor_recipe::AnchorScanOptions,
+    ) -> EngineResult<crate::anchor_recipe::AnchorScanReport> {
         let root = &self.config.repo_root;
         let dir = DirSource::new(root);
-        let path = RepoPath::parse_normalized(path.trim_end_matches('/'))
-            .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
-        let is_dir = dir
-            .dir_exists(&path)
-            .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
-        if !is_dir && !dir.is_regular_file(&path).map_err(EngineError::Io)? {
-            return Err(EngineError::InvalidInput(format!(
-                "expected a repository file or directory: {path}"
-            )));
+        let scoped_path = match opts
+            .path
+            .as_deref()
+            .map(|p| p.trim_end_matches('/'))
+            .filter(|p| !p.is_empty() && *p != ".")
+        {
+            Some(raw) => {
+                let path = RepoPath::parse_normalized(raw)
+                    .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
+                let is_dir = dir
+                    .dir_exists(&path)
+                    .map_err(|e| EngineError::InvalidInput(e.to_string()))?;
+                if !is_dir && !dir.is_regular_file(&path).map_err(EngineError::Io)? {
+                    return Err(EngineError::InvalidInput(format!(
+                        "expected a repository file or directory: {path}"
+                    )));
+                }
+                Some((path.to_string(), is_dir))
+            }
+            None => None,
+        };
+
+        let pin = SpecDir::new(&self.config.repo_root)
+            .read_pins()
+            .ok()
+            .flatten();
+        let (config, loaded) = self.load_scan_index()?;
+        let index = self.live.index_arc();
+        let fidelity = crate::fidelity::IndexFidelity::compute(
+            &index,
+            Some(&self.live.snapshot().files),
+            &config.exclude,
+        );
+        if !opts.targets.is_empty() {
+            let snapshot = self.live.snapshot();
+            let bound = loaded.then(|| self.bound_live());
+            return Ok(crate::anchor_recipe::batch_report(
+                &index,
+                &snapshot.files,
+                &opts.targets,
+                bound.as_ref(),
+                pin.as_ref(),
+                fidelity,
+            ));
         }
-        let norm = path.to_string();
-
-        self.with_scan_inputs(git_window, |_, index, _, git, bound, ignore| {
-            let target_files: Vec<String> = if is_dir {
-                let mut matched: Vec<String> = index
-                    .parsed_files()
-                    .filter(|f| {
-                        *f == norm.as_str()
-                            || f.strip_prefix(norm.as_str())
-                                .is_some_and(|rest| rest.starts_with('/'))
-                    })
-                    .map(str::to_owned)
-                    .collect();
-                matched.sort();
-                matched.truncate(20);
-                matched
-            } else {
-                vec![norm]
-            };
-
-            let test_imports = test_to_prod_import_links(index);
-            let mut prod_to_importing_tests: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for (test_file, prods) in test_imports {
-                for prod in prods {
-                    prod_to_importing_tests
-                        .entry(prod)
-                        .or_default()
-                        .push(test_file.clone());
-                }
-            }
-
-            let mut rendered = String::new();
-            for (i, file) in target_files.iter().enumerate() {
-                if is_dir {
-                    if i > 0 {
-                        rendered.push('\n');
-                    }
-                    rendered.push_str(&format!("# {file}\n"));
-                }
-                // Unindexed files must not acquire owners from fallback glob matches.
-                let owners: Vec<String> = bound
-                    .filter(|_| {
-                        is_dir
-                            || index.contains_file(file)
-                            || index.verification_files().any(|f| f == file)
-                    })
-                    .into_iter()
-                    .flat_map(|bound| bound.file_components(file))
-                    .map(ToString::to_string)
-                    .collect();
-                let unbound: Vec<String> = bound
-                    .filter(|_| !is_dir && index.contains_file(file))
-                    .map(|bound| crate::contract::unbound_symbols(bound, file))
-                    .unwrap_or_default();
-                let importing_tests = prod_to_importing_tests
-                    .get(file)
-                    .cloned()
-                    .unwrap_or_default();
-                let mut cochanged_tests = Vec::new();
-                if git.status.has_usable_history() {
-                    for pair in &git.cochanges {
-                        if &pair.file_a == file
-                            && !index.contains_file(&pair.file_b)
-                            && is_cochanged_test_candidate(&pair.file_b, ignore, index)
-                        {
-                            cochanged_tests.push(pair.file_b.clone());
-                        } else if &pair.file_b == file
-                            && !index.contains_file(&pair.file_a)
-                            && is_cochanged_test_candidate(&pair.file_a, ignore, index)
-                        {
-                            cochanged_tests.push(pair.file_a.clone());
-                        }
-                    }
-                }
-                let links = crate::anchor_recipe::AnchorTestLinks {
-                    importing_tests,
-                    cochanged_tests,
-                };
-                rendered.push_str(&crate::anchor_recipe::render_scan(
-                    index,
-                    file,
-                    name,
-                    include_internal,
-                    &owners,
-                    &unbound,
-                    &links,
-                ));
-            }
-            Ok(rendered)
-        })
+        let bound = loaded.then(|| self.bound_live());
+        Ok(crate::anchor_recipe::scoped_report(
+            &index,
+            scoped_path,
+            opts,
+            bound.as_ref(),
+            pin.as_ref(),
+            fidelity,
+        ))
     }
 
     /// Recompute and atomically write `.ael/ael.pins` for all currently bound `code` symbol

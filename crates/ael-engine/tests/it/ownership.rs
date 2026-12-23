@@ -506,6 +506,11 @@ fn contract_and_scan_recognize_exact_file_ownership() {
         jsonl.contains(r#"{"record_type":"ownership","file":"src/exact.rs","component":"exact"}"#),
         "{jsonl}"
     );
-    let anchors = e.scan_anchors("src/exact.rs", None, false, 0).unwrap();
-    assert!(anchors.contains("owner: component.exact"), "{anchors}");
+    let anchors = e
+        .scan_anchors_report(&ael_engine::AnchorScanOptions {
+            path: Some("src/exact.rs".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(anchors.owners, ["component.exact"]);
 }

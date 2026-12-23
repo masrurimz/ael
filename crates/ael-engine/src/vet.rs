@@ -1543,14 +1543,19 @@ impl.Bind(ref.component("comp_a")) { code = [impl.glob("src/a.c")] }
             report.prod_test_cochange
         );
 
-        let anchors = engine.scan_anchors("src/a.c", None, false, 300).unwrap();
+        let anchors = engine
+            .scan_anchors_report(&crate::AnchorScanOptions {
+                path: Some("src/a.c".into()),
+                ..Default::default()
+            })
+            .unwrap();
         assert!(
-            !anchors.contains("src/other.c"),
-            "ignored production file must not appear in --anchors: {anchors}"
-        );
-        assert!(
-            anchors.contains("tests/integration/a.tcl"),
-            "non-indexed .tcl test must appear in --anchors: {anchors}"
+            anchors
+                .declarations
+                .items
+                .iter()
+                .all(|row| row.file == "src/a.c"),
+            "scoped anchors must stay within the requested file: {anchors:?}"
         );
     }
 }

@@ -36,7 +36,7 @@ where
     }
 }
 
-mod anchor_recipe;
+pub(crate) mod anchor_recipe;
 pub(crate) mod bound;
 pub(crate) mod change;
 pub(crate) mod context;
@@ -57,14 +57,21 @@ pub(crate) mod ignore;
 pub(crate) mod manifests;
 pub(crate) mod map;
 pub(crate) mod reference;
+pub(crate) mod refs;
 pub mod render;
 pub(crate) mod scan;
 pub mod schema;
 pub(crate) mod session;
 pub(crate) mod shell;
 pub mod spec_fs;
+mod target;
 pub(crate) mod vet;
 
+pub use crate::anchor_recipe::{
+    AnchorBindingKind, AnchorDeclRow, AnchorLabelRow, AnchorPinStatus, AnchorResolutionStatus,
+    AnchorScanOptions, AnchorScanReport, AnchorTargetResult, AnchorTargetStatus, BoundByEntry,
+    MacroTestSuiteRow, render_anchor_scan_markdown,
+};
 pub use crate::bound::{AnchorResolution, BoundWorkspace, ImportPrecedence};
 pub use crate::context::{
     AnchorPinKind, ContextBuilder, ContextEnvelope, ContextOptions, ContextScope, SnippetOptions,
@@ -94,9 +101,12 @@ pub use crate::reference::{
     FunctionDoc, InheritedFieldDoc, ModuleDoc, OntologyReference, RulesReference, SchemaDoc,
     TypeAliasDoc, manifest, ontology, render_languages, rules_reference,
 };
+pub use crate::refs::{
+    RefFirstHop, RefPrecision, RefRouteKind, RefSiteRow, RefTargetInfo, RefTargetKind,
+    RefsDirection, RefsHonesty, RefsScanOptions, RefsScanReport, render_refs_markdown,
+};
 pub use crate::scan::{
-    DEFAULT_SCAN_LIMIT, RepoScan, ScanGroupBy, ScanOptions, ScanSummary, render_scan_jsonl,
-    scan_summary,
+    RepoScan, ScanFileRow, ScanGroupBy, ScanOptions, ScanSummary, render_scan_jsonl, scan_summary,
 };
 pub use crate::session::{
     CheckOptions, CheckOutcome, CheckReport, Engine, EngineConfig, EvaluatedCheck, FindingId,
@@ -110,6 +120,35 @@ pub use crate::vet::{
 };
 pub use ael_ast::{IgnoreFilter, RepoPath};
 pub use ael_kcl::{InitReport, KclError, has_authored_files, init_workspace_with_ignores};
+pub use target::{ResolvedTarget, TargetSpec};
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[schemars(rename = "Findings_{T}")]
+pub struct Findings<T> {
+    pub total: usize,
+    pub items: Vec<T>,
+}
+
+impl<T> From<Vec<T>> for Findings<T> {
+    fn from(items: Vec<T>) -> Self {
+        Self {
+            total: items.len(),
+            items,
+        }
+    }
+}
+
+impl<T> Default for Findings<T> {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+impl<T> FromIterator<T> for Findings<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Vec::from_iter(iter).into()
+    }
+}
 
 /// Directory names always excluded from repository walking, file watching, and indexing.
 pub const EXCLUDED_DIRS: [&str; 6] = ael_ast::EXCLUDED_DIRS;

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use ael_ast::{SignatureMode, SymbolSpan};
+use ael_ast::{LabelSpan, SignatureMode, SymbolSpan};
 use ael_model::{
     CURRENT_PIN_SCHEME, Diagnostic, EdgeRel, Entity, EntityKey, EntityKind, GoverningDecision,
     Pinfile, PinnedEntity, PinnedFile, PinnedLabel, PinnedSignature, PinnedSymbol, Rule, SourceLoc,
@@ -12,6 +12,7 @@ use ael_model::{
 };
 use itertools::Itertools;
 
+use crate::anchor_recipe::AnchorPinStatus;
 use crate::bound::{AnchorResolution, BoundWorkspace};
 use crate::drift::PinnedChangeKind;
 use crate::drift::anchors::{diff_label_scope_hashes, governing_decision};
@@ -214,6 +215,94 @@ pub(crate) fn find_pinned_symbol<'a, V: PinnedInFile>(
         })
         .exactly_one()
         .ok()
+}
+
+/// Shared pin-state comparison for a `code` symbol binding. Uses canonical names and the
+/// same relocation fallback as [`find_pinned_symbol`] so short-name bindings (`impl.symbol("reload")`)
+/// compare against the canonical pin entry rather than reporting a false `Unpinned`.
+pub(crate) fn compare_code_symbol_pin(
+    pin: Option<&Pinfile>,
+    entity: &EntityKey,
+    span: &SymbolSpan,
+) -> Option<AnchorPinStatus> {
+    if entity.kind == EntityKind::Component {
+        return None;
+    }
+    let Some(pin) = pin else {
+        return Some(AnchorPinStatus::Unavailable);
+    };
+    let Some(entry) = pin.entities.get(entity) else {
+        return Some(AnchorPinStatus::Unpinned);
+    };
+    let canonical = span.canonical_name();
+    let Some((_, pinned)) = find_pinned_symbol(&entry.signatures, canonical.as_ref(), span) else {
+        return Some(AnchorPinStatus::Unpinned);
+    };
+    let live_sig = signature_hash(span, pin.scheme);
+    Some(if live_sig != pinned.signature_hash {
+        AnchorPinStatus::Drifted
+    } else if pinned.file != span.file.as_str() {
+        AnchorPinStatus::Unpinned
+    } else {
+        AnchorPinStatus::Match
+    })
+}
+
+/// Shared pin-state comparison for a verifier symbol binding (canonical name, relocation,
+/// signature and AST body token hashes).
+pub(crate) fn compare_verifier_symbol_pin(
+    pin: Option<&Pinfile>,
+    entity: &EntityKey,
+    span: &SymbolSpan,
+) -> Option<AnchorPinStatus> {
+    let Some(pin) = pin else {
+        return Some(AnchorPinStatus::Unavailable);
+    };
+    let Some(entry) = pin.entities.get(entity) else {
+        return Some(AnchorPinStatus::Unpinned);
+    };
+    let canonical = span.canonical_name();
+    let Some((_, pinned)) = find_pinned_symbol(&entry.verifier_symbols, canonical.as_ref(), span)
+    else {
+        return Some(AnchorPinStatus::Unpinned);
+    };
+    let live_sig = signature_hash(span, pin.scheme);
+    let live_body = span.body_hash();
+    let sig_changed = live_sig != pinned.signature_hash;
+    let file_moved = pinned.file != span.file.as_str();
+    let body_changed = pinned.body_hash.is_none() || live_body != pinned.body_hash.as_deref();
+    Some(if sig_changed || file_moved || body_changed {
+        AnchorPinStatus::Drifted
+    } else {
+        AnchorPinStatus::Match
+    })
+}
+
+/// Shared multiset pin-state comparison for an `@ael-label` anchor.
+pub(crate) fn compare_label_pin(
+    pin: Option<&Pinfile>,
+    entity: &EntityKey,
+    tag: &str,
+    live_labels: &[&LabelSpan],
+) -> Option<AnchorPinStatus> {
+    let Some(pin) = pin else {
+        return Some(AnchorPinStatus::Unavailable);
+    };
+    let Some(pinned) = pin.entities.get(entity).and_then(|e| e.labels.get(tag)) else {
+        return Some(AnchorPinStatus::Unpinned);
+    };
+    if pinned.scope_hashes.is_empty() && live_labels.iter().any(|label| label.scope_hash.is_some())
+    {
+        return Some(AnchorPinStatus::Drifted);
+    }
+    let diff = diff_label_scope_hashes(pinned.scope_hashes.iter().map(String::as_str), live_labels);
+    Some(
+        if diff.modified.is_empty() && !diff.has_missing_occurrences {
+            AnchorPinStatus::Match
+        } else {
+            AnchorPinStatus::Drifted
+        },
+    )
 }
 
 pub(crate) fn pin_symbol(span: &SymbolSpan, scheme: u32) -> (String, PinnedSymbol) {

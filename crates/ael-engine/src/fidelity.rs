@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use ael_ast::resolve::ResolutionIssue;
-use ael_ast::{IgnoreFilter, ImportResolution, RepoFiles, Role, SymbolIndex, SymbolSpan};
+use ael_ast::{IgnoreFilter, RepoFiles, Role, SymbolIndex, SymbolSpan};
 use ael_model::ImportPrecisionKind;
 use serde::{Deserialize, Serialize};
 
@@ -90,29 +90,28 @@ pub struct IndexFidelity {
 }
 
 impl ResolutionIssueCounts {
-    const fn any_issues(&self) -> bool {
+    pub(crate) const fn any_issues(&self) -> bool {
         self.unresolved_internal > 0
             || self.ambiguous > 0
             || self.truncated > 0
             || self.unsupported > 0
     }
 
-    fn record_resolved(&mut self, imp: &SymbolSpan, resolution: &ImportResolution) {
-        if resolution.files.is_empty() {
-            return;
-        }
-        let selects_symbols = resolution.names.values().any(|names| !names.is_empty())
-            || imp
-                .import_ref()
-                .is_some_and(|import| !import.named_symbols.is_empty());
-        if selects_symbols {
-            self.resolved_symbol += 1;
-        } else {
-            self.resolved_file += 1;
+    pub(crate) fn record_resolved(
+        &mut self,
+        imp: &SymbolSpan,
+        resolution: &ael_ast::ImportResolution,
+    ) {
+        if !resolution.files.is_empty() {
+            if import_selects_symbols(imp, resolution) {
+                self.resolved_symbol += 1;
+            } else {
+                self.resolved_file += 1;
+            }
         }
     }
 
-    fn record_issue(&mut self, issue: &ResolutionIssue) -> &'static str {
+    pub(crate) fn record_issue(&mut self, issue: &ResolutionIssue) -> &'static str {
         match issue {
             ResolutionIssue::Truncated => {
                 self.truncated += 1;
@@ -132,6 +131,30 @@ impl ResolutionIssueCounts {
             }
         }
     }
+
+    pub(crate) fn record_outcome(
+        &mut self,
+        imp: &SymbolSpan,
+        outcome: &ael_ast::resolve::ResolutionOutcome,
+    ) {
+        if outcome.issues.is_empty() {
+            self.record_resolved(imp, &outcome.resolution);
+        } else {
+            for issue in &outcome.issues {
+                self.record_issue(issue);
+            }
+        }
+    }
+}
+
+pub(crate) fn import_selects_symbols(
+    span: &SymbolSpan,
+    resolution: &ael_ast::ImportResolution,
+) -> bool {
+    resolution.names.values().any(|names| !names.is_empty())
+        || span
+            .import_ref()
+            .is_some_and(|import| !import.named_symbols.is_empty())
 }
 
 impl IndexFidelity {

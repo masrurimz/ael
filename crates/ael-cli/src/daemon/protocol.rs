@@ -4,9 +4,9 @@ use std::{fmt, path::PathBuf};
 
 use ael_engine::schema::RenderedContext;
 use ael_engine::{
-    CheckOptions, CheckReport, ContextOptions, ContextScope, DEFAULT_GIT_WINDOW, DiffReport,
-    DiffTarget, EditContractBatch, Engine, EngineResult, GitRev, HistoryBatch, MapReport,
-    PinReport, RepoScan, ScanOptions, ShowQuery, ShowReport, SnippetOptions, VetOptions, VetReport,
+    CheckOptions, CheckReport, ContextOptions, ContextScope, DiffReport, DiffTarget,
+    EditContractBatch, Engine, EngineResult, GitRev, HistoryBatch, MapReport, PinReport, RepoScan,
+    ScanOptions, ShowQuery, ShowReport, SnippetOptions, VetOptions, VetReport,
 };
 use ael_model::EntityKind;
 use clap::Args;
@@ -245,10 +245,6 @@ impl CliRpc for CliContextRequest {
     }
 }
 
-const fn default_git_window() -> usize {
-    DEFAULT_GIT_WINDOW
-}
-
 impl CliRpc for VetOptions {
     const PATH: &'static str = "/_cli/vet";
     type Response = VetReport;
@@ -290,20 +286,34 @@ impl CliRpc for CliScanJsonlRequest {
     }
 }
 
-#[derive(Debug, Clone, Default, Args, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Default, Args)]
 pub(crate) struct ScanPath {
     /// Scope to files under this path, relative to the current directory or explicit --root.
     #[arg(long, value_name = "PREFIX")]
     pub(crate) path: Option<String>,
-    /// Print exact paste-ready bindings for `--path` (file or small directory prefix).
-    #[arg(long, requires = "path", conflicts_with_all = ["symbols", "tests", "json", "jsonl"])]
-    #[serde(skip)]
-    anchors: bool,
-    /// With `--anchors`, filter declarations/tests containing NAME.
+    /// Print paste-ready bindings for matching declarations, labels and files.
+    #[arg(long, conflicts_with_all = ["symbols", "tests", "jsonl", "section", "git_window"])]
+    pub(crate) anchors: bool,
+    /// Rank declarations containing NAME.
     #[arg(long = "match", requires = "anchors", value_name = "NAME")]
-    #[serde(skip)]
     anchor_match: Option<String>,
+    /// Find a qualified or leaf name exactly, including internal declarations.
+    #[arg(
+        long = "exact",
+        requires = "anchors",
+        conflicts_with = "anchor_match",
+        value_name = "NAME"
+    )]
+    anchor_exact: Option<String>,
+    /// Resolve a file, file#symbol or exact symbol. Repeat for a batch.
+    #[arg(long = "target", requires = "anchors", conflicts_with_all = ["path", "anchor_match", "anchor_exact"], value_name = "SPEC")]
+    pub(crate) targets: Vec<String>,
+    /// Append one target per non-empty stdin line (paths relative to the workspace).
+    #[arg(long, requires = "anchors", conflicts_with_all = ["path", "anchor_match", "anchor_exact"])]
+    pub(crate) stdin: bool,
+    /// Print just anchor recipes in Markdown.
+    #[arg(long, requires = "anchors", conflicts_with = "json")]
+    pub(crate) compact: bool,
 }
 
 impl ScanPath {
@@ -311,40 +321,48 @@ impl ScanPath {
         self.path.as_deref()
     }
 
-    pub(crate) fn anchor_request(
-        &self,
-        internal: bool,
-        git_window: usize,
-    ) -> Option<CliAnchorScanRequest> {
+    pub(crate) fn anchor_request(&self, internal: bool) -> Option<CliAnchorScanRequest> {
         self.anchors.then(|| CliAnchorScanRequest {
-            file: self.path.clone().expect("--anchors requires --path"),
-            name: self.anchor_match.clone(),
-            internal,
-            git_window,
+            options: ael_engine::AnchorScanOptions {
+                path: self.path.clone(),
+                match_name: self
+                    .anchor_exact
+                    .clone()
+                    .or_else(|| self.anchor_match.clone()),
+                exact: self.anchor_exact.is_some(),
+                targets: self.targets.clone(),
+                internal,
+            },
         })
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CliAnchorScanRequest {
-    pub(crate) file: String,
-    pub(crate) name: Option<String>,
-    #[serde(default)]
-    pub(crate) internal: bool,
-    #[serde(default = "default_git_window")]
-    pub(crate) git_window: usize,
+    #[serde(flatten)]
+    pub(crate) options: ael_engine::AnchorScanOptions,
 }
 
 impl CliRpc for CliAnchorScanRequest {
     const PATH: &'static str = "/_cli/anchors";
-    type Response = String;
+    type Response = ael_engine::AnchorScanReport;
 
-    fn evaluate(&self, engine: &mut Engine) -> EngineResult<String> {
-        engine.scan_anchors(
-            &self.file,
-            self.name.as_deref(),
-            self.internal,
-            self.git_window,
-        )
+    fn evaluate(&self, engine: &mut Engine) -> EngineResult<Self::Response> {
+        engine.scan_anchors_report(&self.options)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct CliRefsScanRequest {
+    #[serde(flatten)]
+    pub(crate) options: ael_engine::RefsScanOptions,
+}
+
+impl CliRpc for CliRefsScanRequest {
+    const PATH: &'static str = "/_cli/refs";
+    type Response = ael_engine::RefsScanReport;
+
+    fn evaluate(&self, engine: &mut Engine) -> EngineResult<Self::Response> {
+        engine.scan_refs_report(&self.options)
     }
 }

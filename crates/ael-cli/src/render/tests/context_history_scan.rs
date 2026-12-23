@@ -922,22 +922,6 @@ fn scan_report_scopes_sections_and_renders_anchor_recipes() {
         );
     }
 
-    // Paging emits the exact continuation command.
-    let paged = engine
-        .scan_report(&ScanOptions {
-            section: Some("groups".to_owned()),
-            offset: 0,
-            limit: 2,
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(paged.groups.items.len(), 2);
-    assert!(paged.groups.total > 2);
-    assert_eq!(
-        paged.groups.next_command.as_deref(),
-        Some("ael scan --section groups --offset 2 --limit 2")
-    );
-
     // `--path` scopes every section, `--symbols --internal --tests` widen the inventory.
     let scoped = engine
         .scan_report(&ScanOptions {
@@ -1043,31 +1027,6 @@ fn scan_report_scopes_sections_and_renders_anchor_recipes() {
         .unwrap();
     assert!(disabled.git.disabled, "git window 0 must disable Git");
     assert_md(&render::scan(&disabled), &["**Git:** disabled"], &[]);
-
-    // The `--anchors` recipe names the inline tests, the importing test file, and never the
-    // source file itself as a whole-file verifier.
-    let anchors = engine
-        .scan_anchors("src/rust/core.rs", None, false, 0)
-        .unwrap();
-    assert_md(
-        &anchors,
-        &[
-            "# inline test symbols:",
-            "inline_test",
-            "# importing tests:",
-            "impl.file(\"tests/integration.rs\")",
-        ],
-        &["impl.file(\"src/rust/core.rs\")"],
-    );
-    // A production file with inline `#[cfg(test)]` that imports it must NEVER be suggested.
-    repo.write(
-        "src/caller_prod.rs",
-        "use crate::rust::core::compute;\npub fn call() -> i32 { compute() }\n#[cfg(test)]\nmod tests { #[test] fn caller_test() {} }\n",
-    );
-    let anchors = engine
-        .scan_anchors("src/rust/core.rs", None, false, 0)
-        .unwrap();
-    assert_md(&anchors, &[], &["src/caller_prod.rs"]);
 
     // A broken `.ael/` must NOT fail `scan` — owners fall back cleanly to empty.
     repo.spec("system.k", "not valid kcl {{{");
