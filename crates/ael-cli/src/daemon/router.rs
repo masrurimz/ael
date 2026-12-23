@@ -223,7 +223,7 @@ pub(crate) fn build_uds_router(state: Arc<DaemonState>) -> Router {
         .route("/_daemon/health", get(daemon_health))
         .route("/_daemon/shutdown", post(daemon_shutdown))
         .route(CheckOptions::PATH, post(cli_rpc::<CheckOptions>))
-        .route(CliPinRequest::PATH, post(cli_rpc_unit::<CliPinRequest>))
+        .route(CliPinRequest::PATH, post(cli_rpc::<CliPinRequest>))
         .route(CliDiffRequest::PATH, post(cli_rpc::<CliDiffRequest>))
         .route(
             CliDiffImpactRequest::PATH,

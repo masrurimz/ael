@@ -25,7 +25,7 @@ pub use features::features;
 pub use history::history;
 pub use map::map;
 pub use mermaid::{MermaidOptions, render_architecture_mermaid};
-pub use pin::pin;
+pub use pin::{pin, pin_preview};
 #[cfg(test)]
 pub use sarif::render_check_sarif;
 pub use sarif::render_check_sarif_string;

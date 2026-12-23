@@ -115,14 +115,21 @@ impl CliRpc for CheckOptions {
 
 /// Request body for `POST /_cli/pin`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct CliPinRequest {}
+pub(crate) struct CliPinRequest {
+    #[serde(default)]
+    pub dry_run: bool,
+}
 
 impl CliRpc for CliPinRequest {
     const PATH: &'static str = "/_cli/pin";
     type Response = PinReport;
 
     fn evaluate(&self, engine: &mut Engine) -> EngineResult<PinReport> {
-        engine.pin()
+        if self.dry_run {
+            engine.preview_pins()
+        } else {
+            engine.pin()
+        }
     }
 }
 

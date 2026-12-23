@@ -4065,6 +4065,181 @@ fn cli_pin_writes_signatures_not_bodies_and_check_reports_needs_pin() {
 }
 
 #[test]
+fn pin_dry_run_previews_exact_deltas_without_writing_and_matches_uds_daemon() {
+    let repo = TestRepo::new();
+    let root = repo.root().to_path_buf();
+    let _guard = DaemonStopGuard { root: root.clone() };
+    ael_stdout(&root, &["init"]);
+    repo.write(
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .write("src/lib.rs", "pub fn compute(x: i32) -> i32 { x + 1 }\n")
+    .write(
+        "tests/compute.rs",
+        "#[test]\nfn computes_increment() { assert_eq!(demo::compute(1), 2); }\n",
+    )
+    .spec(
+        "system.k",
+        r#"import ael
+import ael.impl
+import ael.ref
+
+ael.Component("core") {
+    title = "Core"
+    statement = "Core computation."
+}
+
+ael.Operation(ref.component("core"), "compute") {
+    title = "Compute"
+    statement = "Computes increment."
+}
+
+impl.Bind(ref.component("core")) {
+    code = [impl.glob("src/**")]
+}
+
+impl.Bind(ref.component("core").operation("compute")) {
+    code = [impl.symbol("compute", "src/lib.rs")]
+    verifiers = [impl.symbol("computes_increment", "tests/compute.rs")]
+}
+"#,
+    );
+
+    // 1. Initial dry-run before `.ael/ael.pins` exists must not create it.
+    let dry_text = ael_stdout(&root, &["pin", "--dry-run"]);
+    assert!(dry_text.contains("would write .ael/ael.pins"), "{dry_text}");
+    assert!(!repo.root().join(".ael/ael.pins").exists());
+
+    // 2. Write initial pins, then change the signature and verify dry-run matches real pin
+    //    both locally and over the warm UDS daemon without mutating `.ael/ael.pins`.
+    ael_stdout(&root, &["pin"]);
+    let before_bytes = fs::read(repo.root().join(".ael/ael.pins")).unwrap();
+    repo.write(
+        "src/lib.rs",
+        "pub fn compute(x: i64, y: i64) -> i64 { x + y }\n",
+    );
+
+    let local_preview: Value =
+        serde_json::from_str(&ael_stdout(&root, &["pin", "--dry-run", "--json"])).unwrap();
+    assert_eq!(
+        fs::read(repo.root().join(".ael/ael.pins")).unwrap(),
+        before_bytes,
+        "local --dry-run must not modify .ael/ael.pins"
+    );
+
+    let _warm: Value = serde_json::from_str(&ael_daemon_stdout(&root, &["map", "--json"])).unwrap();
+    let daemon_preview: Value =
+        serde_json::from_str(&ael_daemon_stdout(&root, &["pin", "--dry-run", "--json"])).unwrap();
+    assert_eq!(local_preview, daemon_preview);
+    assert_eq!(
+        fs::read(repo.root().join(".ael/ael.pins")).unwrap(),
+        before_bytes,
+        "daemon --dry-run must not modify .ael/ael.pins"
+    );
+
+    // Exercise the UDS RPC directly so a broken route cannot silently fall back to local.
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        let status: Value =
+            serde_json::from_str(&ael_daemon_stdout(&root, &["serve", "--status", "--json"]))
+                .unwrap();
+        assert_eq!(status["running"], true, "{status}");
+        let mut socket = UnixStream::connect(status["socket"].as_str().unwrap()).unwrap();
+        let timeout = Some(Duration::from_secs(5));
+        socket.set_read_timeout(timeout).unwrap();
+        socket.set_write_timeout(timeout).unwrap();
+        let body = r#"{"dry_run":true}"#;
+        write!(
+            socket,
+            "POST /_cli/pin HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        let (_, response_body) = response.split_once("\r\n\r\n").expect("HTTP body");
+        let uds_preview: Value = serde_json::from_str(response_body).expect("UDS pin JSON");
+        assert_eq!(local_preview, uds_preview);
+        assert_eq!(
+            fs::read(repo.root().join(".ael/ael.pins")).unwrap(),
+            before_bytes,
+            "direct UDS --dry-run must not modify .ael/ael.pins"
+        );
+    }
+
+    let actual: Value = serde_json::from_str(&ael_stdout(&root, &["pin", "--json"])).unwrap();
+    assert_eq!(local_preview, actual);
+
+    // 3. Preview error wording should say "preview", not "update", on broken specs.
+    repo.write("src/lib.rs", "pub fn renamed_away(x: i64) -> i64 { x }\n");
+    let err = run_ael(&root, &["pin", "--dry-run"]);
+    assert!(!err.status.success());
+    let stderr = String::from_utf8_lossy(&err.stderr);
+    assert!(
+        stderr.contains("refusing to preview `.ael/ael.pins`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn pin_dry_run_previews_complete_delta_without_truncation() {
+    let repo = TestRepo::new();
+    let root = repo.root().to_path_buf();
+    let _guard = DaemonStopGuard { root: root.clone() };
+    let mut src = String::new();
+    let mut spec = String::from(
+        "import ael\nimport ael.impl\nimport ael.ref\n\nael.Component(\"core\") { title = \"Core\", statement = \"Core.\" }\nimpl.Bind(ref.component(\"core\")) { code = [impl.glob(\"src/**\")] }\n",
+    );
+    for i in 0..30 {
+        src.push_str(&format!("pub fn op_{i}(x: i32) -> i32 {{ x + {i} }}\n"));
+        spec.push_str(&format!(
+            "ael.Operation(ref.component(\"core\"), \"op_{i}\") {{ title = \"Op {i}\", statement = \"Op {i}.\" }}\nimpl.Bind(ref.component(\"core\").operation(\"op_{i}\")) {{ code = [impl.symbol(\"op_{i}\", \"src/lib.rs\")] }}\n"
+        ));
+    }
+    repo.with_kcl_mod("pin_delta", &[])
+        .write(
+            "Cargo.toml",
+            "[package]\nname = \"pin_delta\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .write("src/lib.rs", &src)
+        .spec("system.k", &spec);
+
+    let dry_text = ael_stdout(&root, &["pin", "--dry-run"]);
+    assert!(dry_text.contains("would write .ael/ael.pins"), "{dry_text}");
+    assert_eq!(
+        dry_text
+            .lines()
+            .filter(|line| line.starts_with("  - "))
+            .count(),
+        30,
+        "{dry_text}"
+    );
+    assert!(!dry_text.contains("... and"), "{dry_text}");
+    assert!(!repo.root().join(".ael/ael.pins").exists());
+
+    let dry_json: Value =
+        serde_json::from_str(&ael_stdout(&root, &["pin", "--dry-run", "--json"])).unwrap();
+    assert_eq!(dry_json["delta"]["items"].as_array().unwrap().len(), 30);
+    assert!(!repo.root().join(".ael/ael.pins").exists());
+
+    let _warm: Value = serde_json::from_str(&ael_daemon_stdout(&root, &["map", "--json"])).unwrap();
+    let daemon_json: Value =
+        serde_json::from_str(&ael_daemon_stdout(&root, &["pin", "--dry-run", "--json"])).unwrap();
+    assert_eq!(dry_json, daemon_json);
+    assert!(!repo.root().join(".ael/ael.pins").exists());
+
+    let applied: Value = serde_json::from_str(&ael_stdout(&root, &["pin", "--json"])).unwrap();
+    assert_eq!(dry_json, applied);
+}
+
+#[test]
 fn doctor_fails_without_a_corpus_and_leaves_the_repo_untouched() {
     let repo = TestRepo::new();
     let out = run_doctor(&repo, &["--json"], 1);

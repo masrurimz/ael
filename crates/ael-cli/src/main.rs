@@ -427,6 +427,9 @@ enum Commands {
     ///
     /// The new pin file is a `.ael/` change, so `ael check` asks to accept it when the base contains `.ael/`.
     Pin {
+        /// Preview the exact pin changes without writing the pinfile.
+        #[arg(long, conflicts_with = "migrate")]
+        dry_run: bool,
         /// Upgrade a clean pinfile to the current scheme. Refuse stale or missing pins.
         #[arg(long)]
         migrate: bool,
@@ -1003,15 +1006,25 @@ fn dispatch(
             }
             Ok(exit)
         }
-        Commands::Pin { json, migrate } => {
+        Commands::Pin {
+            json,
+            migrate,
+            dry_run,
+        } => {
             // An older daemon would treat a migration as unconditional acceptance.
             let report = if migrate {
                 configure_rayon(RayonMode::Cli);
                 open_engine(root)?.migrate_pins()?
             } else {
-                call_or_local(root, use_daemon, &CliPinRequest {})?
+                call_or_local(root, use_daemon, &CliPinRequest { dry_run })?
             };
-            write_report(out, json, true, &report, || render::pin(&report))?;
+            write_report(out, json, true, &report, || {
+                if dry_run {
+                    render::pin_preview(&report)
+                } else {
+                    render::pin(&report)
+                }
+            })?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Diff {

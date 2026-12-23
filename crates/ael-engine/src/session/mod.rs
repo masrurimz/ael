@@ -59,6 +59,14 @@ pub use self::reports::{
 
 pub(crate) const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CHECK_BASELINES: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PinMode {
+    Write,
+    Preview,
+    Migrate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BaseResolution {
     Resolved(String),
@@ -1480,7 +1488,15 @@ impl Engine {
     /// # Errors
     /// Returns an error if `.ael/` is missing or fails to compile, or atomic pinfile I/O fails.
     pub fn pin(&mut self) -> EngineResult<PinReport> {
-        self.write_pins(false)
+        self.update_pins(PinMode::Write)
+    }
+
+    /// Compute the same candidate and delta as [`Self::pin`] without replacing the pinfile.
+    ///
+    /// # Errors
+    /// Returns the same validation and read errors as [`Self::pin`].
+    pub fn preview_pins(&mut self) -> EngineResult<PinReport> {
+        self.update_pins(PinMode::Preview)
     }
 
     /// Upgrade an existing pinfile only if every binding verifies under its recorded scheme.
@@ -1488,16 +1504,22 @@ impl Engine {
     /// # Errors
     /// Refuses missing, unsupported or stale pins and unresolved anchors or verifiers.
     pub fn migrate_pins(&mut self) -> EngineResult<PinReport> {
-        self.write_pins(true)
+        self.update_pins(PinMode::Migrate)
     }
 
-    fn write_pins(&mut self, migrate: bool) -> EngineResult<PinReport> {
+    fn update_pins(&mut self, mode: PinMode) -> EngineResult<PinReport> {
+        let migrate = mode == PinMode::Migrate;
+        let verb = if mode == PinMode::Preview {
+            "preview"
+        } else {
+            "update"
+        };
         self.live
             .ensure_loaded(&self.config.repo_root, &self.ael_dir)?;
         let ws = self.live.workspace().unwrap();
         if let Some(msg) = ws.compile_error_summary() {
             return Err(EngineError::Compile(anyhow!(
-                "refusing to update `.ael/ael.pins` with incomplete spec:\n{msg}"
+                "refusing to {verb} `.ael/ael.pins` with incomplete spec:\n{msg}"
             )));
         }
         let bound = self.bound_live();
@@ -1522,7 +1544,7 @@ impl Engine {
                 .map(|n| format!("\n  - ... and {n} more anchor/verifier error(s)"))
                 .unwrap_or_default();
             return Err(EngineError::Compile(anyhow!(
-                "refusing to update `.ael/ael.pins` with unresolved anchors or verifiers:\n{}{extra}",
+                "refusing to {verb} `.ael/ael.pins` with unresolved anchors or verifiers:\n{}{extra}",
                 shown.join("\n")
             )));
         }
@@ -1541,9 +1563,9 @@ impl Engine {
                     || (!pin.entities.is_empty() && projection.pin.entities.is_empty())
             })
         {
-            return Err(EngineError::InvalidInput(
-                "cannot replace existing pins without source evidence".into(),
-            ));
+            return Err(EngineError::InvalidInput(format!(
+                "cannot {verb} existing pins without source evidence"
+            )));
         }
         if migrate {
             let existing = prior.ok_or_else(|| {
@@ -1575,7 +1597,7 @@ impl Engine {
                 .items
                 .push(format!("pin scheme {} → {}", snapshot.scheme, pin.scheme));
         }
-        if !migrate || snapshot.scheme != pin.scheme {
+        if mode == PinMode::Write || (migrate && snapshot.scheme != pin.scheme) {
             spec_dir.write_pins(&pin).map_err(EngineError::Io)?;
         }
         Ok(PinReport {
