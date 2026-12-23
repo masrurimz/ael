@@ -357,7 +357,7 @@ export function GraphView({ ws, search }: { ws: string; search: ShellSearch }) {
         className="h-full min-h-[420px] overflow-y-auto px-5 py-6"
       >
         <div className="mx-auto flex max-w-[640px] flex-col gap-6">
-          <ContextView context={map?.context} partial={map?.corpus_status === 'partial'} />
+          <ContextView context={map?.context} />
         </div>
       </main>
     );
@@ -394,7 +394,7 @@ export function GraphView({ ws, search }: { ws: string; search: ShellSearch }) {
             >
               <XIcon size={14} aria-hidden />
             </button>
-            <ContextView context={map?.context} partial={map?.corpus_status === 'partial'} />
+            <ContextView context={map?.context} />
           </aside>
         )}
       </div>

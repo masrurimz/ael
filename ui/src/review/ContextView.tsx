@@ -20,13 +20,10 @@ function paragraphs(text: string): string[] {
 export function ContextView({
   context,
   showSystemTitle = true,
-  partial = false,
 }: {
   context: WorkspaceContext | null | undefined;
   /** Hide the system title when an enclosing `SubjectHeader` already displays it. */
   showSystemTitle?: boolean;
-  /** Mark surviving context when compilation was partial (`corpus_status === 'partial'`). */
-  partial?: boolean;
 }) {
   if (!hasMapContext(context)) return null;
   const system = context.system ?? undefined;
@@ -41,16 +38,6 @@ export function ContextView({
       <h2 className="leading-none">
         <CapsLabel>Context</CapsLabel>
       </h2>
-
-      {partial && (
-        <div
-          role="status"
-          data-testid="partial-spec-warning"
-          className="flex min-w-0 flex-wrap items-center gap-2 border-forbid border-l-2 pl-3"
-        >
-          <Stamp tone="inherited">Spec incomplete</Stamp>
-        </div>
-      )}
 
       {system !== undefined && (
         <div className="flex min-w-0 flex-col gap-2">
