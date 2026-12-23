@@ -87,7 +87,7 @@ fn namespace_search() {
     let meta = REGISTRY
         .meta(REGISTRY.language_id("csharp").unwrap())
         .unwrap();
-    assert!(!meta.capabilities.symbol_level_imports);
+    assert!(!meta.capabilities.symbol_level_imports());
     let mut i = index_with![
         "Root.cs" => "namespace B {}",
         "Client.cs" => "namespace A.Inner { using B; using global::B; }",

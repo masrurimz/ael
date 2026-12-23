@@ -10,7 +10,7 @@ use tree_sitter::{
 };
 
 use crate::model::{
-    DeclDetails, DeclKind, ImportBinding, ImportDetails, ImportRef, LabelSpan, LineSpan,
+    ByteSpan, DeclDetails, DeclKind, ImportBinding, ImportDetails, ImportRef, LabelSpan, LineSpan,
     NormalizedSignature, RepoPath, Signature, SymbolDetails, SymbolSpan,
 };
 use crate::resolve::Role;
@@ -405,6 +405,7 @@ pub enum Visibility {
 #[must_use]
 pub struct DeclSpec<'a> {
     pub node: Node<'a>,
+    pub body: Option<ByteSpan>,
     pub kind: DeclKind,
     pub name: &'a str,
     pub qualified: String,
@@ -412,6 +413,7 @@ pub struct DeclSpec<'a> {
     pub is_public: bool,
     pub restricted_visibility: bool,
     pub role: Role,
+    pub is_test_entry: bool,
     pub is_definition: bool,
     pub signature: Option<NormalizedSignature>,
 }
@@ -430,6 +432,7 @@ impl<'a> DeclSpec<'a> {
     pub fn new(node: Node<'a>, kind: DeclKind, name: &'a str) -> Self {
         Self {
             node,
+            body: node.body().map(ByteSpan::from_node),
             kind,
             name,
             qualified: name.to_string(),
@@ -437,6 +440,7 @@ impl<'a> DeclSpec<'a> {
             is_public: false,
             restricted_visibility: false,
             role: Role::Production,
+            is_test_entry: false,
             is_definition: true,
             signature: None,
         }
@@ -459,7 +463,14 @@ impl<'a> DeclSpec<'a> {
         self
     }
 
-    /// Convenience marker for test symbols.
+    /// Mark whether this declaration is a recognized runnable test entry point.
+    pub const fn test_entry(mut self, is_test_entry: bool) -> Self {
+        self.is_test_entry = is_test_entry;
+        self
+    }
+
+    /// Set the declaration role for test code without implying it is a runnable test entry.
+    /// Packs must call [`Self::test_entry`] separately when they recognize an entry point.
     pub const fn test(self, test: bool) -> Self {
         self.role(if test { Role::Test } else { Role::Production })
     }
@@ -468,6 +479,12 @@ impl<'a> DeclSpec<'a> {
         public => is_public,
         restricted => restricted_visibility,
         definition => is_definition,
+    }
+
+    /// Use the nested callable's body when the declaration wraps an initializer.
+    pub fn body(mut self, body: Option<Node<'_>>) -> Self {
+        self.body = body.map(ByteSpan::from_node);
+        self
     }
 
     pub fn signature(mut self, signature: Option<String>) -> Self {
@@ -556,6 +573,7 @@ impl<'a> SpanBuilder<'a> {
                     .to_string(),
                 qualified: module_path.clone(),
                 span: LineSpan::new(1, source.lines().count().max(1)),
+                bytes: ByteSpan::new(0, source.len()),
                 details: SymbolDetails::Module {
                     is_public: false,
                     role: Role::Production,
@@ -602,6 +620,7 @@ impl<'a> SpanBuilder<'a> {
             name: name.to_string(),
             qualified,
             span: LineSpan::from_node(node),
+            bytes: ByteSpan::from_node(node),
             details: SymbolDetails::Module { is_public, role },
             lang: None,
         });
@@ -632,10 +651,12 @@ impl<'a> SpanBuilder<'a> {
             name: spec.name.to_string(),
             qualified: spec.qualified,
             span: LineSpan::from_node(node),
+            bytes: ByteSpan::from_node(node),
             details: SymbolDetails::Decl(DeclDetails {
                 canonical,
                 verifier_eligible: kind.as_symbol_kind().is_callable()
                     && (spec.role == Role::Test || !self.test_verifiers_only),
+                is_test_entry: spec.is_test_entry,
                 parts: Vec::new(),
                 kind,
                 is_public: spec.is_public,
@@ -645,6 +666,7 @@ impl<'a> SpanBuilder<'a> {
                 signature: Signature::new(spec.signature, signature_mode, || {
                     self.syntax.hash_contract.expect("contract hashing rule")(node, src_bytes)
                 }),
+                body: spec.body,
                 body_hash: Some(hash_ast_tokens_with_ids(node, self.source, &hash_kinds)),
                 package_paths: self.package_paths.clone(),
             }),
@@ -694,6 +716,7 @@ impl<'a> SpanBuilder<'a> {
             name: display.clone(),
             qualified: display,
             span: LineSpan::from_node(node),
+            bytes: ByteSpan::from_node(node),
             details: SymbolDetails::Import(ImportDetails {
                 import_ref,
                 binding,

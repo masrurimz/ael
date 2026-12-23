@@ -8,8 +8,9 @@ use tree_sitter::{Node, Query, Tree};
 
 use ael_ast::core::{self, ImportFlags, LanguageMeta, ModelViews, ResolveCx};
 use ael_ast::model::{
-    DeclKind, ExternalImport, ImportDestination, ImportRef, ImportResolution, LanguageCapabilities,
-    LanguageMaturity, LineSpan, MappingProvenance, RepoPath, SymbolSpan,
+    DeclKind, ExternalImport, ImportDestination, ImportRef, ImportResolution, ImportSupport,
+    LanguageCapabilities, LanguageLimit, LanguageMaturity, LineSpan, MappingProvenance, RepoPath,
+    SymbolSpan, TestDetection,
 };
 use ael_ast::paths::{dir_of, normalize_rel_path};
 use ael_ast::query::{
@@ -48,8 +49,13 @@ pub static META: LanguageMeta = LanguageMeta {
         "Do not list a component inside an umbrella header's include closure in `forbids`: every file that includes the header triggers `arch/forbidden-dep`. State those boundaries with a `Decision`, `effects.forbids` or `visibility = \"internal\"`, and keep `forbids` for isolated leaves, tools and external headers.",
     ],
     capabilities: LanguageCapabilities {
-        symbol_level_imports: false,
-        has_transitive_includes: true,
+        imports: ImportSupport::TransitiveInclude,
+        test_detection: TestDetection::PathOrNaming,
+        known_limits: &[
+            LanguageLimit::FlatHeaderNamespace,
+            LanguageLimit::ConditionalMacros,
+            LanguageLimit::HeuristicTestPaths,
+        ],
         flat_namespace: true,
         precedent_requires_all_names: false,
         recheck_direct_callers_on_provider_edit: false,
@@ -80,26 +86,6 @@ impl core::Language for CLang {
         } else {
             Role::Production
         }
-    }
-
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String> {
-        let p = path.as_str();
-        let (dir, name) = p.rsplit_once('/').map_or(("", p), |(d, n)| (d, n));
-        let Some((stem, ext)) = name.rsplit_once('.') else {
-            return Vec::new();
-        };
-        if !matches!(ext, "c" | "h") {
-            return Vec::new();
-        }
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        vec![
-            format!("{prefix}{stem}_test.{ext}"),
-            format!("{prefix}test_{name}"),
-        ]
     }
 
     fn grammar(&self, _: &Path) -> tree_sitter::Language {
@@ -196,10 +182,12 @@ impl<'a> CExtractor<'a> {
         is_definition: bool,
     ) {
         let is_public = !node.has_child_eq(self.source, "storage_class_specifier", "static");
+        let test_named = name.starts_with("test_") || name.starts_with("bench_");
         self.out.push_decl(
             DeclSpec::new(node, DeclKind::Function, name)
                 .public(is_public)
-                .test(name.starts_with("test_") || name.starts_with("bench_") || self.path_is_test)
+                .test(test_named || self.path_is_test)
+                .test_entry(test_named)
                 .definition(is_definition)
                 .signature(signature),
         );

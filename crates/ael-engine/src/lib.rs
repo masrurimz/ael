@@ -46,6 +46,11 @@ pub(crate) mod drift;
 pub(crate) mod error;
 mod features;
 pub use features::{list_features, validate_experimental_languages, workspace_features};
+pub(crate) mod fidelity;
+pub use fidelity::{
+    ActiveLanguageLimit, DisabledLanguageRow, FidelitySample, IndexFidelity, ResolutionIssueCounts,
+    SyntaxRecoverySample,
+};
 pub(crate) mod git;
 pub(crate) mod history;
 pub(crate) mod ignore;

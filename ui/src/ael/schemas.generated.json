@@ -9008,6 +9008,27 @@
   },
   "RepoScan": {
     "$defs": {
+      "ActiveLanguageLimit": {
+        "additionalProperties": false,
+        "description": "Static resolution limits for one enabled language observed in this repository.",
+        "properties": {
+          "import_precision": {
+            "$ref": "#/$defs/ImportPrecisionKind"
+          },
+          "known_limits": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "language": {
+            "type": "string"
+          }
+        },
+        "required": ["language", "import_precision", "known_limits"],
+        "type": "object"
+      },
       "BuildUnit": {
         "additionalProperties": false,
         "description": "A build/package unit discovered from repository manifests.",
@@ -9048,10 +9069,50 @@
         "required": ["pattern", "owners"],
         "type": "object"
       },
+      "DisabledLanguageRow": {
+        "additionalProperties": false,
+        "description": "Source language present in non-ignored repository files whose adapter is compiled but disabled.",
+        "properties": {
+          "feature_gate": {
+            "type": "string"
+          },
+          "file_count": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "language": {
+            "type": "string"
+          }
+        },
+        "required": ["language", "feature_gate", "file_count"],
+        "type": "object"
+      },
       "EdgePrecision": {
         "description": "Granularity of an observed import edge between two components or groups.",
         "enum": ["file-level", "file-level (direct-include on C)"],
         "type": "string"
+      },
+      "FidelitySample": {
+        "additionalProperties": false,
+        "description": "An unparsed file or import resolution issue.",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": ["integer", "null"]
+          }
+        },
+        "required": ["file", "detail"],
+        "type": "object"
       },
       "GitHistoryStatus": {
         "additionalProperties": false,
@@ -9224,6 +9285,149 @@
           "instability",
           "in_cycle",
           "commits"
+        ],
+        "type": "object"
+      },
+      "ImportPrecisionKind": {
+        "description": "Import resolution granularity supported by a language pack without an LSP.",
+        "oneOf": [
+          {
+            "const": "symbol_reexport",
+            "description": "Named symbol imports plus re-export forwarding (e.g. `pub use`, barrels, `__init__.py`).",
+            "type": "string"
+          },
+          {
+            "const": "symbol",
+            "description": "Named symbol or package/class imports without re-export forwarding.",
+            "type": "string"
+          },
+          {
+            "const": "file",
+            "description": "File- or namespace-level import routing.",
+            "type": "string"
+          },
+          {
+            "const": "transitive_include",
+            "description": "Transitive `#include` reachability (C).",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "Declarations and labels only; imports are not resolved.",
+            "type": "string"
+          }
+        ]
+      },
+      "IndexFidelity": {
+        "additionalProperties": false,
+        "description": "Honest accounting of what AEL's AST index covered, could not parse, or could not resolve.",
+        "properties": {
+          "coverage_denominator_note": {
+            "type": "string"
+          },
+          "disabled_languages": {
+            "items": {
+              "$ref": "#/$defs/DisabledLanguageRow"
+            },
+            "type": "array"
+          },
+          "ignored_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "import_resolution": {
+            "$ref": "#/$defs/ResolutionIssueCounts"
+          },
+          "indexed_production_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "indexed_test_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "issue_samples": {
+            "items": {
+              "$ref": "#/$defs/FidelitySample"
+            },
+            "type": "array"
+          },
+          "language_limits": {
+            "items": {
+              "$ref": "#/$defs/ActiveLanguageLimit"
+            },
+            "type": "array"
+          },
+          "lowering_issue_files": {
+            "default": 0,
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lowering_issue_samples": {
+            "items": {
+              "$ref": "#/$defs/FidelitySample"
+            },
+            "type": "array"
+          },
+          "parse_failed_files": {
+            "default": 0,
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "parse_failed_samples": {
+            "items": {
+              "$ref": "#/$defs/FidelitySample"
+            },
+            "type": "array"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "syntax_recovered_files": {
+            "default": 0,
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "syntax_recovered_samples": {
+            "items": {
+              "$ref": "#/$defs/SyntaxRecoverySample"
+            },
+            "type": "array"
+          },
+          "unparsed_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "partial",
+          "scope",
+          "indexed_production_files",
+          "indexed_test_files",
+          "ignored_files",
+          "unparsed_files",
+          "parse_failed_files",
+          "syntax_recovered_files",
+          "lowering_issue_files",
+          "import_resolution",
+          "coverage_denominator_note"
         ],
         "type": "object"
       },
@@ -9558,6 +9762,57 @@
         "required": ["total", "offset", "limit", "items"],
         "type": "object"
       },
+      "ResolutionIssueCounts": {
+        "additionalProperties": false,
+        "description": "Deterministic per-snapshot import resolution counts across indexed production files.",
+        "properties": {
+          "ambiguous": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolved_file": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolved_symbol": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unresolved_internal": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unsupported": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "resolved_symbol",
+          "resolved_file",
+          "unresolved_internal",
+          "ambiguous",
+          "truncated",
+          "unsupported"
+        ],
+        "type": "object"
+      },
       "ScanCoChangeRow": {
         "additionalProperties": false,
         "description": "Git co-change pair with `has_import` indicator (`false` listed first).",
@@ -9662,6 +9917,51 @@
         },
         "required": ["test_file", "test_symbols", "sample_symbols", "imports_prod"],
         "type": "object"
+      },
+      "SyntaxRecoverySample": {
+        "additionalProperties": false,
+        "description": "Summary of one file whose tree-sitter parse reported syntax errors.",
+        "properties": {
+          "error_nodes": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          },
+          "first_error_line": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "intersects_declaration_header": {
+            "type": "boolean"
+          },
+          "missing_nodes": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retained_declarations": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file",
+          "first_error_line",
+          "error_nodes",
+          "missing_nodes",
+          "retained_declarations",
+          "intersects_declaration_header"
+        ],
+        "type": "object"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9688,6 +9988,16 @@
       },
       "external_imports": {
         "$ref": "#/$defs/PagedSection_GroupExternalImports"
+      },
+      "fidelity": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/IndexFidelity"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "file_count": {
         "format": "uint",

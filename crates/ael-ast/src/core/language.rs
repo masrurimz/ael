@@ -193,11 +193,6 @@ pub trait Language: Send + Sync + 'static {
         Role::Production
     }
 
-    /// Optional advisory hook for `ael scan`: candidate sibling test paths for a production file.
-    fn sibling_test_paths(&self, _path: &RepoPath) -> Vec<String> {
-        Vec::new()
-    }
-
     /// Optional advisory hook for `ael init` / `ael scan`: suggest an explicit `[ael] ignore`
     /// glob for generated, tool-config, or vendored files owned by this ecosystem.
     fn suggested_ignore(&self, _path: &RepoPath, _models: &ModelViews<'_>) -> Option<String> {

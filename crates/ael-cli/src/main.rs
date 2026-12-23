@@ -539,8 +539,11 @@ enum Commands {
         #[arg(long, requires = "status")]
         json: bool,
     },
-    /// List compiled languages and packs with their effective workspace settings.
+    /// List compiled languages and packs with their effective workspace settings and capabilities.
     Features {
+        /// Filter to a single language adapter (e.g. `rust` or `lang:rust`).
+        #[arg(long, value_name = "ID")]
+        lang: Option<String>,
         #[command(flatten)]
         output: OutputArgs,
     },
@@ -949,8 +952,18 @@ fn dispatch(
                 !(fail_on_breaking && report.has_breaking_changes()),
             ))
         }
-        Commands::Features { output } => {
-            let features = ael_engine::workspace_features(root)?;
+        Commands::Features { lang, output } => {
+            let mut features = ael_engine::workspace_features(root)?;
+            if let Some(filter) = lang {
+                let target = format!("lang:{}", filter.strip_prefix("lang:").unwrap_or(&filter));
+                features.retain(|f| f.id.eq_ignore_ascii_case(&target));
+                if features.is_empty() {
+                    return Err(EngineError::InvalidInput(format!(
+                        "unknown language `{filter}`; run `ael features` to list available languages"
+                    ))
+                    .into());
+                }
+            }
             write_report(out, output.json, output.pretty, &features, || {
                 render::features(&features)
             })?;

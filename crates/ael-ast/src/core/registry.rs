@@ -16,8 +16,8 @@ use crate::core::project_model::{ManifestPattern, ModelStore, ProjectModel};
 use crate::model::{
     LabelSpan, LanguageCapabilities, LanguageMaturity, SourceRootHint, SymbolSpan, TypeOnlyOrigin,
 };
-use crate::query::{extract_comment_labels_from_tree, parse_tree};
-use crate::resolve::{FileFlags, LowerIssue, ResolutionOutcome, Role};
+use crate::query::{NodeExt, extract_comment_labels_from_tree, parse_tree};
+use crate::resolve::{FileFlags, LowerIssue, ParseRecoverySummary, ResolutionOutcome, Role};
 
 /// Static descriptor for a language pack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +74,7 @@ pub struct ParsedFile {
     pub spans: Arc<[SymbolSpan]>,
     pub labels: Arc<[LabelSpan]>,
     pub issues: Vec<LowerIssue>,
+    pub parse_recovery: Option<ParseRecoverySummary>,
     pub data: Arc<dyn Any + Send + Sync>,
 }
 
@@ -128,7 +129,6 @@ pub(crate) trait LangSlot: Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn same(&self, other: &dyn LangSlot) -> bool;
     fn classify_path(&self, path: &RepoPath, models: ModelViews<'_>) -> Role;
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String>;
     fn suggested_ignore(&self, path: &RepoPath, models: ModelViews<'_>) -> Option<String>;
     fn impact_since(
         &self,
@@ -242,10 +242,6 @@ impl<L: Language> LangSlot for TypedSlot<L> {
         self.lang.classify_path(path, &models)
     }
 
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String> {
-        self.lang.sibling_test_paths(path)
-    }
-
     fn suggested_ignore(&self, path: &RepoPath, models: ModelViews<'_>) -> Option<String> {
         self.lang.suggested_ignore(path, &models)
     }
@@ -302,7 +298,6 @@ trait LangEntry: Send + Sync {
     fn models(&self) -> &'static [ProjectModelId];
     fn watches_provider(&self, provider: Option<LanguageId>) -> bool;
     fn classify_path(&self, path: &RepoPath, models: ModelViews<'_>) -> Role;
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String>;
     fn suggests_ignores(&self) -> bool;
     fn parse(&self, file: &RepoPath, bytes: &[u8]) -> ParsedFile;
     fn grammar(&self, path: &Path) -> tree_sitter::Language;
@@ -326,9 +321,6 @@ impl<L: Language> LangEntry for TypedEntry<L> {
     }
     fn classify_path(&self, path: &RepoPath, models: ModelViews<'_>) -> Role {
         self.0.classify_path(path, &models)
-    }
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String> {
-        self.0.sibling_test_paths(path)
     }
     fn suggests_ignores(&self) -> bool {
         self.0.suggests_ignores()
@@ -422,17 +414,26 @@ fn lower_file<L: Language + ?Sized>(lang: &L, file: &RepoPath, bytes: &[u8]) -> 
             message: "Invalid UTF-8 bytes were replaced during source analysis".into(),
         });
     }
+    let mut parse_recovery = None;
     let (mut spans, labels, data) = if let Some(tree) = parse_tree(&lang.grammar(path), &source) {
+        let has_error = tree.root_node().has_error();
+        if has_error {
+            flags.insert(FileFlags::RECOVERED_SYNTAX_ERROR);
+        }
         let extracted = lang.extract(file, &source, &tree);
         flags.insert(extracted.flags);
         let labels =
             extract_comment_labels_from_tree(tree.root_node(), path, &source, lang.syntax());
+        if has_error {
+            parse_recovery = Some(parse_recovery_summary(
+                tree.root_node(),
+                &source,
+                &extracted.spans,
+            ));
+        }
         (extracted.spans, labels, extracted.data)
     } else {
-        issues.push(LowerIssue {
-            file: file.clone(),
-            message: "Tree-sitter returned no syntax tree".into(),
-        });
+        flags.insert(FileFlags::PARSE_FAILED);
         (Vec::new(), Vec::new(), L::FileData::default())
     };
     for span in &mut spans {
@@ -450,8 +451,65 @@ fn lower_file<L: Language + ?Sized>(lang: &L, file: &RepoPath, bytes: &[u8]) -> 
         spans: spans.into(),
         labels: labels.into(),
         issues,
+        parse_recovery,
         data: Arc::new(data),
     }
+}
+
+fn parse_recovery_summary(
+    root: tree_sitter::Node<'_>,
+    source: &str,
+    spans: &[SymbolSpan],
+) -> ParseRecoverySummary {
+    let mut first_error_line = 0usize;
+    let mut error_nodes = 0usize;
+    let mut missing_nodes = 0usize;
+    let mut error_ranges = Vec::new();
+    root.walk_preorder(|node| {
+        if node.is_error() || node.is_missing() {
+            let line = node.start_position().row + 1;
+            first_error_line = if first_error_line == 0 {
+                line
+            } else {
+                first_error_line.min(line)
+            };
+            error_nodes += usize::from(node.is_error());
+            missing_nodes += usize::from(node.is_missing());
+            error_ranges.push((node.start_byte(), node.end_byte()));
+        }
+        true
+    });
+    let decls: Vec<_> = spans
+        .iter()
+        .filter_map(|span| span.as_decl().map(|decl| (span, decl)))
+        .collect();
+    let intersects_declaration_header = decls.iter().any(|(span, decl)| {
+        let start = span.bytes.start.min(source.len());
+        let end = decl
+            .body
+            .map_or(span.bytes.end, |body| body.start)
+            .clamp(start, source.len());
+        error_ranges
+            .iter()
+            .any(|&(e_start, e_end)| byte_ranges_overlap(e_start, e_end, start, end))
+    });
+    ParseRecoverySummary {
+        first_error_line: first_error_line.max(1),
+        error_nodes,
+        missing_nodes,
+        retained_declarations: decls.len(),
+        intersects_declaration_header,
+    }
+}
+
+fn byte_ranges_overlap(a_start: usize, a_end: usize, b_start: usize, b_end: usize) -> bool {
+    if a_start == a_end {
+        return b_start <= a_start && a_start <= b_end;
+    }
+    if b_start == b_end {
+        return a_start <= b_start && b_start <= a_end;
+    }
+    a_start < b_end && b_start < a_end
 }
 
 /// Builder for constructing a [`Registry`] from independent language and project-model packs.
@@ -659,16 +717,6 @@ impl Registry {
         self.entries
             .get(&id)
             .is_some_and(|entry| entry.suggests_ignores())
-    }
-
-    #[must_use]
-    pub fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String> {
-        let Some(meta) = self.language_for_path(Path::new(path.as_str())) else {
-            return Vec::new();
-        };
-        self.entries
-            .get(&meta.id)
-            .map_or_else(Vec::new, |entry| entry.sibling_test_paths(path))
     }
 
     #[must_use]

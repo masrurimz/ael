@@ -3,7 +3,7 @@
 use ael_ast::{
     RepoPath,
     core::{self, LanguageMeta, ModelViews},
-    model::{LanguageCapabilities, LanguageMaturity},
+    model::{ImportSupport, LanguageCapabilities, LanguageLimit, LanguageMaturity, TestDetection},
     resolve::Role,
 };
 
@@ -45,8 +45,13 @@ pub static META: LanguageMeta = LanguageMeta {
         "Anchor explicit `__global__` and `__device__` functions and comment labels. AEL does not expand macros or resolve CUDA includes.",
     ],
     capabilities: LanguageCapabilities {
-        symbol_level_imports: false,
-        has_transitive_includes: false,
+        imports: ImportSupport::None,
+        test_detection: TestDetection::PathOrNaming,
+        known_limits: &[
+            LanguageLimit::UnsupportedIncludes,
+            LanguageLimit::PreprocessorMacros,
+            LanguageLimit::HeuristicTestPaths,
+        ],
         flat_namespace: false,
         precedent_requires_all_names: false,
         recheck_direct_callers_on_provider_edit: false,
@@ -175,11 +180,13 @@ fn extract(
                     let first = node.child_by_field_name("declarator").unwrap();
                     Some(declarator_signature(source, header, first, d))
                 };
+                let test_named = name.starts_with("test_") || name.starts_with("bench_");
                 out.push_decl(
                     DeclSpec::new(node, DeclKind::Function, name)
                         .qualified(qualify(&scope.prefix, name))
                         .public(scope.public)
-                        .test(is_test || name.starts_with("test_") || name.starts_with("bench_"))
+                        .test(is_test || test_named)
+                        .test_entry(test_named)
                         .definition(node.kind() == "function_definition")
                         .signature(signature),
                 );
@@ -213,26 +220,6 @@ impl core::Language for CudaLang {
         } else {
             Role::Production
         }
-    }
-
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String> {
-        let p = path.as_str();
-        let (dir, name) = p.rsplit_once('/').map_or(("", p), |(d, n)| (d, n));
-        let Some((stem, ext)) = name.rsplit_once('.') else {
-            return Vec::new();
-        };
-        if !matches!(ext, "cu" | "cuh") {
-            return Vec::new();
-        }
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        vec![
-            format!("{prefix}{stem}_test.{ext}"),
-            format!("{prefix}test_{name}"),
-        ]
     }
 
     fn grammar(&self, _: &Path) -> tree_sitter::Language {

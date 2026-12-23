@@ -12,8 +12,8 @@ use tree_sitter::{Node, Query, Tree};
 use ael_ast::RepoPath;
 use ael_ast::core::{self, LanguageMeta, ModelViews, ProjectModelId, RegistryBuilder, SyntaxRules};
 use ael_ast::model::{
-    DeclKind, ImportDestination, ImportRef, ImportResolution, LanguageCapabilities,
-    LanguageMaturity, LineSpan, SymbolDetails, SymbolSpan,
+    DeclKind, ImportDestination, ImportRef, ImportResolution, ImportSupport, LanguageCapabilities,
+    LanguageLimit, LanguageMaturity, LineSpan, SymbolDetails, SymbolSpan, TestDetection,
 };
 use ael_ast::paths::{
     dir_of, enclosing_dirs, nearest_ancestor, normalize_rel_path, slash_prefix_matches,
@@ -161,6 +161,7 @@ fn extract_symbols(
                         decl.public(api && !path_is_test)
                             .restricted(visibility("internal"))
                             .test(test)
+                            .test_entry(test)
                     }
                     "constructor" => {
                         let internal = keyword("internal");
@@ -242,6 +243,7 @@ fn merge_overloads(spans: &mut Vec<SymbolSpan>) {
             (!signatures.is_empty())
                 .then(|| ael_ast::NormalizedSignature::new(&signatures.join(" | "))),
         );
+        decl.body = None;
         decl.body_hash = Some(hasher.finalize().to_hex().to_string());
         spans[indices[0]] = merged;
         for &i in &indices[1..] {
@@ -722,8 +724,12 @@ pub static META: LanguageMeta = LanguageMeta {
         "Foundry remappings take precedence over library paths and npm workspace packages. Overloads share one qualified symbol.",
     ],
     capabilities: LanguageCapabilities {
-        symbol_level_imports: false,
-        has_transitive_includes: false,
+        imports: ImportSupport::File,
+        test_detection: TestDetection::PathOrNaming,
+        known_limits: &[
+            LanguageLimit::FileLevelRouting,
+            LanguageLimit::OverloadedFunctions,
+        ],
         flat_namespace: false,
         precedent_requires_all_names: false,
         recheck_direct_callers_on_provider_edit: false,
@@ -762,20 +768,6 @@ impl core::Language for SolidityLang {
             }
         }
         Role::Production
-    }
-
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String> {
-        let p = path.as_str();
-        let (dir, name) = p.rsplit_once('/').map_or(("", p), |(d, n)| (d, n));
-        let Some(stem) = name.strip_suffix(".sol") else {
-            return Vec::new();
-        };
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        vec![format!("{prefix}{stem}.t.sol")]
     }
 
     fn suggested_ignore(&self, path: &RepoPath, models: &ModelViews<'_>) -> Option<String> {

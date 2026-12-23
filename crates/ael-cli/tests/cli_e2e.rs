@@ -6078,3 +6078,156 @@ fn broken_or_non_git_diff_and_skill_uninstall_cleanup() {
     ael_stdout(skill_repo.root(), &["skill", "uninstall"]);
     assert!(!skill_repo.path(".agents").exists());
 }
+
+#[test]
+fn features_with_and_without_workspace() {
+    let repo = TestRepo::new();
+    let root = repo.root();
+    let check_catalog = |security: bool| {
+        let md = ael_stdout(root, &["features"]);
+        assert!(md.contains(&format!(
+            "pack:security | pack | stable | false | {security}"
+        )));
+        let json = ael_stdout(root, &["features", "--json"]);
+        let rows: Vec<Value> = serde_json::from_str(&json).unwrap();
+        for id in [
+            "lang:c",
+            "lang:go",
+            "lang:python",
+            "lang:rust",
+            "lang:typescript",
+        ] {
+            let language = rows.iter().find(|r| r["id"] == id).unwrap();
+            assert_eq!(language["default_enabled"], true);
+            assert_eq!(language["enabled"], true);
+        }
+        for id in [
+            "lang:java",
+            "lang:solidity",
+            "lang:csharp",
+            "lang:gdscript",
+            "lang:luau",
+            "lang:cuda",
+        ] {
+            let language = rows.iter().find(|r| r["id"] == id).unwrap();
+            assert_eq!(language["maturity"], "experimental");
+            assert_eq!(language["default_enabled"], false);
+        }
+        assert_eq!(rows.last().unwrap()["id"], "pack:security");
+        assert_eq!(rows.last().unwrap()["enabled"], security);
+    };
+    check_catalog(false);
+    repo.with_kcl_mod("demo", &["security"]);
+    let manifest = root.join(".ael/kcl.mod");
+    let config = std::fs::read_to_string(&manifest).unwrap();
+    let set_gates = |gates: &[&str]| {
+        std::fs::write(&manifest, format!("{config}experimental = {gates:?}\n")).unwrap()
+    };
+    set_gates(&["lang:rust"]);
+    check_catalog(true);
+    repo.write(".ael/main.k", "x = 1\n");
+    check_catalog(true);
+    for gate in ["lang:unknown", "pack:unknown"] {
+        set_gates(&[gate]);
+        for command in ["features", "map", "check"] {
+            let result = run_ael(root, &[command]);
+            assert!(!result.status.success());
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains(gate),
+                "{result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn features_lang_filter_exposes_structured_capabilities() {
+    let repo = TestRepo::non_git();
+    let json = ael_stdout(repo.root(), &["features", "--lang", "rust", "--json"]);
+    let rows: Vec<Value> = serde_json::from_str(&json).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "lang:rust");
+    assert_eq!(
+        rows[0]["capabilities"]["import_precision"],
+        "symbol_reexport"
+    );
+    assert_eq!(rows[0]["capabilities"]["reexport_forwarding"], true);
+    assert_eq!(rows[0]["capabilities"]["test_entry_detection"], "attribute");
+    assert!(
+        rows[0]["capabilities"]["known_limits"]
+            .as_array()
+            .is_some_and(|limits| !limits.is_empty())
+    );
+
+    let prefixed = ael_stdout(
+        repo.root(),
+        &["features", "--lang", "lang:typescript", "--json"],
+    );
+    let rows: Vec<Value> = serde_json::from_str(&prefixed).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "lang:typescript");
+
+    let md = ael_stdout(repo.root(), &["features", "--lang", "python"]);
+    assert!(md.contains("Import precision") && md.contains("Known limits"));
+    assert!(md.contains("lang:python") && !md.contains("lang:rust"));
+
+    let unknown = run_ael(repo.root(), &["features", "--lang", "bogus"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("unknown language `bogus`"),
+        "{unknown:?}"
+    );
+}
+
+#[test]
+fn fidelity_reports_three_way_parse_recovery_and_warns_only_when_partial() {
+    let repo = TestRepo::non_git();
+    repo.with_kcl_mod("web", &[]).write(
+        ".ael/kcl.mod",
+        "[package]\nname = \"web\"\nversion = \"0.1.0\"\n\n[ael]\nignore = [\"**/*.js\", \"src/gen.ts\"]\n",
+    );
+    repo.write("package.json", "{\"name\":\"web\"}\n")
+        .write("src/gen.ts", "export const g = 1;\n")
+        .write(
+            "src/app.ts",
+            "import './styles.css';\nimport { g } from './gen';\nimport { nope } from './missing';\nexport const v = [g, nope];\n",
+        )
+        .write(
+            "src/recovered.ts",
+            "export function kept(): number { return 1; }\nexport function broken( { const x = ; }\n",
+        )
+        .write_bytes("src/lossy.ts", b"// caf\xe9\nexport const lossy = 1;\n");
+
+    let args = ["scan", "--section", "fidelity", "--json"];
+    let report: Value = serde_json::from_str(&ael_stdout(repo.root(), &args)).unwrap();
+    assert_eq!(report["fidelity"]["parse_failed_files"], 0);
+    assert_eq!(report["fidelity"]["syntax_recovered_files"], 1);
+    assert_eq!(report["fidelity"]["lowering_issue_files"], 1);
+    assert_eq!(
+        report["fidelity"]["import_resolution"]["unresolved_internal"],
+        1
+    );
+    assert_eq!(report["fidelity"]["partial"], true);
+
+    let scan_md = ael_stdout(repo.root(), &["scan"]);
+    assert!(scan_md.contains("! Partial index:"), "{scan_md}");
+    let fidelity_md = ael_stdout(repo.root(), &["scan", "--section", "fidelity"]);
+    assert!(fidelity_md.contains("## Index fidelity"), "{fidelity_md}");
+    assert!(
+        fidelity_md.contains("### Syntax-recovered files"),
+        "{fidelity_md}"
+    );
+
+    let clean = TestRepo::non_git();
+    clean
+        .write("package.json", "{\"name\":\"clean\"}\n")
+        .write("src/ok.ts", "export function ok() { return 1; }\n");
+    let clean_args = ["scan", "--section", "fidelity", "--json"];
+    let clean_report: Value = serde_json::from_str(&ael_stdout(clean.root(), &clean_args)).unwrap();
+    assert_eq!(
+        clean_report["fidelity"]["partial"], false,
+        "{clean_report:#}"
+    );
+    let clean_md = ael_stdout(clean.root(), &["scan"]);
+    assert!(!clean_md.contains("! Partial index:"), "{clean_md}");
+}

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use ael_ast::resolve::FileFlags;
 use ael_ast::{ImportMention, Registry, RegistryBuilder, SymbolIndex, TypeOnlyOrigin};
 
 static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
@@ -21,6 +22,174 @@ macro_rules! index_with {
         $(index.insert($file, $body);)+
         index
     }};
+}
+
+fn assert_visibility(src: &str, expected: &[(&str, bool)]) {
+    let spans = REGISTRY.extract_symbols("src/visibility.ts".as_ref(), src);
+    for &(qualified, public) in expected {
+        let span = spans
+            .iter()
+            .find(|span| span.qualified == qualified)
+            .unwrap_or_else(|| panic!("missing `{qualified}` in {spans:?}"));
+        assert_eq!(span.is_public(), public, "{qualified} in {src}");
+    }
+}
+
+#[test]
+fn ts_local_export_visibility_covers_export_lists_defaults_and_aliases() {
+    // (1) export list before declaration
+    assert_visibility(
+        "export { Foo };\nclass Foo { request() {} }\n",
+        &[("Foo", true), ("Foo::request", true)],
+    );
+
+    // (2) export list after declaration
+    assert_visibility(
+        "class Bar { request() {} }\nexport { Bar };\n",
+        &[("Bar", true), ("Bar::request", true)],
+    );
+
+    // (3) aliased export preserves the declaration name and promotes non-private members
+    let aliased = "class Hono {\n  request() {}\n  #dispatch() {}\n  private _basePath = '';\n  protected helper() {}\n}\nexport { Hono as HonoBase };\n";
+    assert_visibility(
+        aliased,
+        &[
+            ("Hono", true),
+            ("Hono::request", true),
+            ("Hono::#dispatch", false),
+            ("Hono::_basePath", false),
+            ("Hono::helper", false),
+        ],
+    );
+    assert!(
+        REGISTRY
+            .extract_symbols("src/visibility.ts".as_ref(), aliased)
+            .iter()
+            .all(|span| span.name != "HonoBase"),
+        "aliased export must preserve declaration identity"
+    );
+
+    // (4) local default identifier export
+    assert_visibility(
+        "class DefaultClass { run() {} }\nfunction defaultFn() {}\nexport default DefaultClass;\n",
+        &[("DefaultClass", true), ("DefaultClass::run", true)],
+    );
+    let default_fn = "function defaultFn() {}\nexport default defaultFn;\n";
+    assert_visibility(default_fn, &[("defaultFn", true)]);
+
+    // (7) type-only export list
+    assert_visibility(
+        "interface MyType { x: string }\ntype MyAlias = string;\nexport type { MyType, MyAlias };\n",
+        &[("MyType", true), ("MyAlias", true)],
+    );
+}
+
+#[test]
+fn ts_local_export_visibility_excludes_reexports_and_reexported_imports() {
+    // (5) imported identifier re-exported does not promote a local declaration
+    let imported = "import { X } from './a';\nexport { X };\nclass Other { run() {} }\n";
+    let spans = REGISTRY.extract_symbols("src/visibility.ts".as_ref(), imported);
+    assert!(spans.iter().all(|span| span.name != "X"));
+    assert_visibility(imported, &[("Other", false), ("Other::run", false)]);
+
+    // (6) named re-export from another module does not promote a same-named local declaration
+    let reexport = "class Local { run() {} }\nexport { Local } from './other';\n";
+    assert_visibility(reexport, &[("Local", false), ("Local::run", false)]);
+}
+
+#[test]
+fn ts_regression_semicolonless_generic_overloads_followed_by_exports() {
+    let src = "interface A {\n  <T>(x: T): T\n  <T>(): T\n}\nexport interface AfterOverloads {}\nexport function afterFn(): void {}\n";
+    let parsed = REGISTRY.parse(
+        ael_lang_typescript::ID,
+        &ael_ast::RepoPath::new("src/overloads.ts"),
+        src.as_bytes(),
+    );
+    assert!(
+        !parsed.flags.contains(FileFlags::RECOVERED_SYNTAX_ERROR),
+        "expected clean parse for semicolonless overloads"
+    );
+    let spans = REGISTRY.extract_symbols("src/overloads.ts".as_ref(), src);
+    let after_interface = spans
+        .iter()
+        .find(|span| span.qualified == "AfterOverloads")
+        .expect("AfterOverloads");
+    assert_eq!(
+        (after_interface.start_line(), after_interface.end_line()),
+        (5, 5)
+    );
+    assert_eq!(
+        spans
+            .iter()
+            .filter(|span| span.qualified == "AfterOverloads")
+            .count(),
+        1
+    );
+    let after_fn = spans
+        .iter()
+        .find(|span| span.qualified == "afterFn")
+        .expect("afterFn");
+    assert_eq!((after_fn.start_line(), after_fn.end_line()), (6, 6));
+    assert_eq!(
+        spans
+            .iter()
+            .filter(|span| span.qualified == "afterFn")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn ts_regression_type_only_star_reexport_parses_and_resolves() {
+    let index = REGISTRY.test_index(&[
+        ("src/types.ts", "export interface Foo { x: number; }\n"),
+        ("src/facade.ts", "export type * from './types';\n"),
+        (
+            "src/app.ts",
+            "import type { Foo } from './facade';\nexport const value: Foo = { x: 1 };\n",
+        ),
+    ]);
+    let parsed = REGISTRY.parse(
+        ael_lang_typescript::ID,
+        &ael_ast::RepoPath::new("src/facade.ts"),
+        b"export type * from './types';\n",
+    );
+    assert!(
+        !parsed.flags.contains(FileFlags::RECOVERED_SYNTAX_ERROR),
+        "expected clean parse for type-only star re-export"
+    );
+    assert_eq!(index.imports("src/facade.ts"), vec![vec!["src/types.ts"]]);
+    assert_eq!(
+        index.imports("src/app.ts"),
+        vec![vec!["src/facade.ts", "src/types.ts"]]
+    );
+    let import = index.file_imports("src/app.ts").next().unwrap();
+    assert_eq!(
+        index.import_type_only_origin(import),
+        TypeOnlyOrigin::ExplicitTypeDeclaration
+    );
+}
+
+#[test]
+fn ts_regression_raw_ampersand_in_jsx_text_parses_with_accurate_spans() {
+    let src = "export default function Prefs() { return <h3>Date & Time</h3> }";
+    let parsed = REGISTRY.parse(
+        ael_lang_typescript::ID,
+        &ael_ast::RepoPath::new("src/Prefs.tsx"),
+        src.as_bytes(),
+    );
+    assert!(
+        !parsed.flags.contains(FileFlags::RECOVERED_SYNTAX_ERROR),
+        "expected clean parse for raw `&` in JSX text"
+    );
+    let spans = REGISTRY.extract_symbols("src/Prefs.tsx".as_ref(), src);
+    let prefs = spans
+        .iter()
+        .find(|span| span.qualified == "Prefs")
+        .expect("Prefs");
+    let expected = "function Prefs() { return <h3>Date & Time</h3> }";
+    assert_eq!(&src[prefs.bytes.start..prefs.bytes.end], expected);
+    assert_eq!((prefs.start_line(), prefs.end_line()), (1, 1));
 }
 
 #[test]
@@ -816,8 +985,9 @@ mod suite {
             label_comment_forms: &[],
             notes: &[],
             capabilities: LanguageCapabilities {
-                symbol_level_imports: false,
-                has_transitive_includes: false,
+                imports: ael_ast::ImportSupport::File,
+                test_detection: ael_ast::TestDetection::PathOrNaming,
+                known_limits: &[],
                 flat_namespace: false,
                 precedent_requires_all_names: false,
                 recheck_direct_callers_on_provider_edit: false,
@@ -1121,5 +1291,23 @@ mod suite {
             ))
         );
         assert_ne!(original, hash(&template.replace("x + 1", "x + 2")));
+    }
+
+    #[test]
+    fn ts_import_type_accepts_static_template_literal_and_ignores_interpolated() {
+        let index = REGISTRY.test_index(&[
+            ("src/dep.ts", "export interface Dep { id: string }"),
+            (
+                "src/use.ts",
+                "export type A = import(`./dep`).Dep;\nexport type B<T extends string> = import(`./${T}`).Dep;\n",
+            ),
+        ]);
+        let resolved: Vec<Vec<String>> = index.imports("src/use.ts");
+        assert!(
+            resolved
+                .iter()
+                .any(|targets| targets == &vec!["src/dep.ts"]),
+            "static backtick import_type must resolve to src/dep.ts: {resolved:?}"
+        );
     }
 }

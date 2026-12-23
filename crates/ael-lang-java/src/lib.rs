@@ -9,7 +9,8 @@ use std::sync::LazyLock;
 use tree_sitter::{Node, Query, Tree};
 
 use ael_ast::model::{
-    DeclKind, ImportRef, ImportResolution, LanguageCapabilities, LanguageMaturity, SymbolSpan,
+    DeclKind, ImportRef, ImportResolution, ImportSupport, LanguageCapabilities, LanguageLimit,
+    LanguageMaturity, SymbolSpan, TestDetection,
 };
 use ael_ast::query::{DeclSpec, NodeExt, SpanBuilder, Visibility, compile_query, qualify};
 use std::collections::BTreeSet;
@@ -48,8 +49,12 @@ pub static META: LanguageMeta = LanguageMeta {
         "AEL does not infer implicit same-package references, fully qualified expressions or generated members.",
     ],
     capabilities: LanguageCapabilities {
-        symbol_level_imports: true,
-        has_transitive_includes: false,
+        imports: ImportSupport::Symbol,
+        test_detection: TestDetection::Attribute,
+        known_limits: &[
+            LanguageLimit::SamePackageReferences,
+            LanguageLimit::VirtualDispatchAndReflection,
+        ],
         flat_namespace: false,
         precedent_requires_all_names: false,
         recheck_direct_callers_on_provider_edit: false,
@@ -126,11 +131,18 @@ fn extract(
             return;
         };
         let mut declare = |item, name: &str, signature| {
+            let is_test = kind == DeclKind::Method && has_test_annotation(item, source);
             out.push_decl(
                 DeclSpec::new(item, kind, name)
                     .qualified(qualify(&prefix, name))
                     .public(visibility == Visibility::Public)
                     .restricted(visibility == Visibility::Restricted)
+                    .role(if is_test {
+                        Role::Test
+                    } else {
+                        Role::Production
+                    })
+                    .test_entry(is_test)
                     .signature(signature),
             );
         };
@@ -152,6 +164,30 @@ fn extract(
 
 fn canonical(name: &str) -> String {
     name.replace('.', "::")
+}
+
+fn has_test_annotation(node: Node<'_>, source: &str) -> bool {
+    let Some(modifiers) = node
+        .named_child_iter()
+        .find(|child| child.kind() == "modifiers")
+    else {
+        return false;
+    };
+    modifiers.named_child_iter().any(|child| {
+        if !matches!(child.kind(), "marker_annotation" | "annotation") {
+            return false;
+        }
+        let raw = child
+            .field_str("name", source)
+            .unwrap_or_else(|| child.text(source));
+        let raw = raw.trim_start_matches('@');
+        let name = raw.split('(').next().unwrap_or(raw);
+        let leaf = name.rsplit('.').next().unwrap_or(name);
+        matches!(
+            leaf,
+            "Test" | "ParameterizedTest" | "RepeatedTest" | "TestFactory"
+        )
+    })
 }
 
 fn modifier(node: Node<'_>, kind: &str) -> bool {
@@ -236,23 +272,6 @@ impl core::Language for JavaLang {
         } else {
             Role::Production
         }
-    }
-
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String> {
-        let p = path.as_str();
-        let (dir, name) = p.rsplit_once('/').map_or(("", p), |(d, n)| (d, n));
-        let Some(stem) = name.strip_suffix(".java") else {
-            return Vec::new();
-        };
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        vec![
-            format!("{prefix}{stem}Test.java"),
-            format!("{prefix}{stem}Tests.java"),
-        ]
     }
 
     fn grammar(&self, _: &Path) -> tree_sitter::Language {

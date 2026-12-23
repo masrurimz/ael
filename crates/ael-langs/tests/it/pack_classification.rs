@@ -1,5 +1,4 @@
-use ael_ast::{RepoPath, resolve::Role};
-use rstest::rstest;
+use ael_ast::resolve::Role;
 
 #[test]
 fn rust_classification_respects_cargo_crate_root_and_preserves_src_docs() {
@@ -251,24 +250,4 @@ fn test_and_irrelevant_files_are_indexed_by_role() {
     assert_eq!(index.role("vite.config.ts"), Some(Role::Irrelevant));
     assert!(!index.verification_files().any(|f| f == "vite.config.ts"));
     assert!(index.file("vite.config.ts").is_empty());
-}
-
-#[rstest]
-#[case("src/foo.rs", &["src/foo_test.rs"])]
-#[case("pkg/foo.go", &["pkg/foo_test.go"])]
-#[case("src/foo.ts", &["src/foo.test.ts", "src/foo.spec.ts"])]
-#[case("src/foo.tsx", &["src/foo.test.tsx", "src/foo.spec.tsx"])]
-#[case("pkg/foo.py", &["pkg/test_foo.py", "pkg/foo_test.py"])]
-#[case("src/Foo.java", &["src/FooTest.java", "src/FooTests.java"])]
-#[case("src/Foo.sol", &["src/Foo.t.sol"])]
-#[case("src/Foo.cs", &["src/FooTest.cs", "src/FooTests.cs"])]
-#[case("src/foo.luau", &["src/foo.spec.luau"])]
-#[case("src/foo.lua", &["src/foo.spec.lua"])]
-#[case("src/foo.c", &["src/foo_test.c", "src/test_foo.c"])]
-#[case("src/foo.cu", &["src/foo_test.cu", "src/test_foo.cu"])]
-#[case("src/foo.gd", &["src/test_foo.gd", "src/foo_test.gd"])]
-fn pack_sibling_test_paths(#[case] file: &str, #[case] expected: &[&str]) {
-    let got = ael_langs::builtins().sibling_test_paths(&RepoPath::new(file));
-    let expected: Vec<String> = expected.iter().map(|s| (*s).to_owned()).collect();
-    assert_eq!(got, expected, "sibling_test_paths({file})");
 }

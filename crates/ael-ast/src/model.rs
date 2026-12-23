@@ -7,25 +7,106 @@ use std::path::Path;
 use std::str::FromStr;
 
 use derive_more::{AsRef, Deref, Display};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tree_sitter::Node;
 
 use crate::paths::{dir_of, normalize_repo_path};
 use crate::resolve::Role;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImportSupport {
+    None,
+    File,
+    Symbol,
+    SymbolReexport,
+    TransitiveInclude,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TestDetection {
+    Attribute,
+    BlockOrNaming,
+    PathOrNaming,
+}
+
+/// Limits that matter when interpreting empty or partial index results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
+pub enum LanguageLimit {
+    #[display("flat header/link namespace (no symbol-level imports)")]
+    FlatHeaderNamespace,
+    #[display("preprocessor macros and conditional #ifdef")]
+    ConditionalMacros,
+    #[display("heuristic test-path entries")]
+    HeuristicTestPaths,
+    #[display("namespace-wide `using` directives (file-level)")]
+    NamespaceImports,
+    #[display("same-namespace references and interface dispatch")]
+    NamespaceDispatch,
+    #[display("#include resolution unsupported")]
+    UnsupportedIncludes,
+    #[display("preprocessor macros")]
+    PreprocessorMacros,
+    #[display("dynamic load()/preload() paths")]
+    DynamicLoads,
+    #[display("signal and scene-tree dispatch")]
+    SceneDispatch,
+    #[display("same-package references (no import statement)")]
+    SamePackageReferences,
+    #[display("interface dispatch")]
+    InterfaceDispatch,
+    #[display("interface/virtual dispatch and reflection")]
+    VirtualDispatchAndReflection,
+    #[display("dynamic require() expressions")]
+    DynamicRequire,
+    #[display("metatable/dynamic dispatch")]
+    MetatableDispatch,
+    #[display("dynamic attribute access and monkey-patching")]
+    DynamicAttributes,
+    #[display("wildcard or runtime imports")]
+    RuntimeImports,
+    #[display("trait dispatch")]
+    TraitDispatch,
+    #[display("macros and macro-generated tests")]
+    MacroGeneratedTests,
+    #[display("cfg-gated modules")]
+    ConditionalModules,
+    #[display("file-level import routing")]
+    FileLevelRouting,
+    #[display("overloaded functions share one qualified symbol")]
+    OverloadedFunctions,
+    #[display("dynamic imports and require()")]
+    DynamicImports,
+    #[display("callbacks and framework/middleware dispatch")]
+    MiddlewareDispatch,
+    #[display("mixed type-only barrel nuances")]
+    TypeOnlyBarrels,
+}
+
 /// Language-level behavioral capabilities consumed by the engine without matching language variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LanguageCapabilities {
-    /// Whether imports track symbol-level mentions.
-    pub symbol_level_imports: bool,
-    /// Whether transitive includes (e.g. C `#include` chains) separate direct vs. transitive edges.
-    pub has_transitive_includes: bool,
+    pub imports: ImportSupport,
+    pub test_detection: TestDetection,
+    pub known_limits: &'static [LanguageLimit],
     /// Whether declarations live in a flat global namespace (so anchor recipes qualify with `file = ...`).
     pub flat_namespace: bool,
     /// Whether forbidden-import precedent matching requires the candidate package to declare every symbol read.
     pub precedent_requires_all_names: bool,
     /// Whether edits to a directly imported file force callers to be re-checked during impact diffing.
     pub recheck_direct_callers_on_provider_edit: bool,
+}
+
+impl LanguageCapabilities {
+    pub const fn symbol_level_imports(self) -> bool {
+        matches!(
+            self.imports,
+            ImportSupport::Symbol | ImportSupport::SymbolReexport
+        )
+    }
+
+    pub const fn has_transitive_includes(self) -> bool {
+        matches!(self.imports, ImportSupport::TransitiveInclude)
+    }
 }
 
 /// Lifecycle maturity of a built-in language adapter.
@@ -190,10 +271,32 @@ impl PartialEq<String> for RepoPath {
 }
 
 /// Validated 1-based inclusive line span (`1 <= start <= end`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct LineSpan {
     pub start: NonZeroUsize,
     pub end: NonZeroUsize,
+}
+
+/// Half-open byte range `[start, end)` within a source file (`start <= end`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct ByteSpan {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl ByteSpan {
+    #[must_use]
+    pub const fn new(start: usize, end: usize) -> Self {
+        let end = if end < start { start } else { end };
+        Self { start, end }
+    }
+
+    #[must_use]
+    pub fn from_node(node: Node<'_>) -> Self {
+        Self::new(node.start_byte(), node.end_byte())
+    }
 }
 
 impl LineSpan {
@@ -518,6 +621,8 @@ pub struct DeclDetails {
     /// declarations, or bodyless `struct`/`union`/`enum` forward declarations).
     pub is_definition: bool,
     pub(crate) signature: Signature,
+    /// Exact body range, when the grammar exposes one separately from the header.
+    pub body: Option<ByteSpan>,
     /// Deterministic 256-bit BLAKE3 hex digest of non-comment AST tokens across the declaration node.
     pub body_hash: Option<String>,
     /// Module paths that also name the declaration, used when no name matches through
@@ -527,6 +632,9 @@ pub struct DeclDetails {
     /// Source identity before any project or search-root mapping.
     pub canonical: String,
     pub verifier_eligible: bool,
+    /// True only for pack-recognized runnable test entry points (e.g. `#[test]`, `#[tokio::test]`,
+    /// `it("...")`), distinct from `Role::Test` helper functions inside test files or `#[cfg(test)]`.
+    pub is_test_entry: bool,
     /// Discontiguous declaration ranges. Empty when the enclosing span suffices.
     pub parts: Vec<LineSpan>,
 }
@@ -745,6 +853,7 @@ pub struct SymbolSpan {
     pub name: String,
     pub qualified: String,
     pub span: LineSpan,
+    pub bytes: ByteSpan,
     pub details: SymbolDetails,
     pub(crate) lang: Option<SpanLanguage>,
 }
@@ -855,6 +964,15 @@ impl SymbolSpan {
 
     pub const fn is_test(&self) -> bool {
         matches!(self.role(), Role::Test)
+    }
+
+    /// True iff this span is a pack-recognized runnable test entry point (distinct from helpers
+    /// that merely share `Role::Test`).
+    pub const fn is_test_entry(&self) -> bool {
+        match &self.details {
+            SymbolDetails::Decl(decl) => decl.is_test_entry,
+            SymbolDetails::Module { .. } | SymbolDetails::Import(_) => false,
+        }
     }
 
     /// True iff this span is a concrete definition (`false` for forward declarations/prototypes

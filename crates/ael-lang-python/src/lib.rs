@@ -8,8 +8,9 @@ use tree_sitter::{Node, Query, Tree};
 
 use ael_ast::core::{self, ImportFlags, LanguageMeta, ModelViews, ResolveCx};
 use ael_ast::model::{
-    DeclKind, ExternalImport, ImportDestination, ImportResolution, LanguageCapabilities,
-    LanguageMaturity, LineSpan, MappingProvenance, RepoPath, SymbolDetails, SymbolSpan,
+    DeclKind, ExternalImport, ImportDestination, ImportResolution, ImportSupport,
+    LanguageCapabilities, LanguageLimit, LanguageMaturity, LineSpan, MappingProvenance, RepoPath,
+    SymbolDetails, SymbolSpan, TestDetection,
 };
 use ael_ast::paths::{dir_of, enclosing_dirs, nearest_ancestor};
 use ael_ast::query::{DeclSpec, NodeExt, SpanBuilder, compile_query, path_module_parts};
@@ -53,8 +54,12 @@ pub static META: LanguageMeta = LanguageMeta {
         "Functions named `test_*` are test symbols. So are `test_*` methods of a class named `Test*`, `*Test`, `*Tests`, `*TestCase` or `*TestSuite`, of a class derived from a `TestCase`, or of any class in a test file.",
     ],
     capabilities: LanguageCapabilities {
-        symbol_level_imports: true,
-        has_transitive_includes: false,
+        imports: ImportSupport::SymbolReexport,
+        test_detection: TestDetection::BlockOrNaming,
+        known_limits: &[
+            LanguageLimit::DynamicAttributes,
+            LanguageLimit::RuntimeImports,
+        ],
         flat_namespace: false,
         precedent_requires_all_names: false,
         recheck_direct_callers_on_provider_edit: false,
@@ -96,23 +101,6 @@ impl core::Language for PythonLang {
         } else {
             Role::Production
         }
-    }
-
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String> {
-        let p = path.as_str();
-        let (dir, name) = p.rsplit_once('/').map_or(("", p), |(d, n)| (d, n));
-        let Some(stem) = name.strip_suffix(".py") else {
-            return Vec::new();
-        };
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        vec![
-            format!("{prefix}test_{name}"),
-            format!("{prefix}{stem}_test.py"),
-        ]
     }
 
     fn grammar(&self, _: &Path) -> tree_sitter::Language {
@@ -309,6 +297,7 @@ fn extract(
                             .qualified(qualified.clone())
                             .public(scope_public && !path_is_test && !name.starts_with('_'))
                             .test(test)
+                            .test_entry(test)
                             .signature(sig),
                     );
                     variants.push(Variant::new(
@@ -611,6 +600,7 @@ fn merge_variants(spans: &mut Vec<SymbolSpan>, variants: Vec<Variant>) {
         );
         if let SymbolDetails::Decl(decl) = &mut merged.details {
             decl.replace_header(signature_from);
+            decl.body = None;
             decl.body_hash = Some(hasher.finalize().to_hex().to_string());
         }
         spans.push(merged);

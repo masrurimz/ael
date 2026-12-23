@@ -612,7 +612,7 @@ fn has_transitive_includes(index: &SymbolIndex) -> bool {
         ael_langs::builtins()
             .meta_expect(lang)
             .capabilities
-            .has_transitive_includes
+            .has_transitive_includes()
     })
 }
 
@@ -811,7 +811,7 @@ impl VetReport {
         let resolve_file = |file: &str| {
             let has_transitive_includes = ael_langs::builtins()
                 .language_for_path(Path::new(file))
-                .is_some_and(|meta| meta.capabilities.has_transitive_includes);
+                .is_some_and(|meta| meta.capabilities.has_transitive_includes());
             let src_owners: Vec<&str> = bound
                 .primary_file_components(file)
                 .into_iter()

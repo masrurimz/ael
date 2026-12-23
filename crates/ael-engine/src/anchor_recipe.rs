@@ -166,7 +166,6 @@ pub(crate) fn recipe_guidance(candidates: &[String]) -> String {
 pub(crate) struct AnchorTestLinks {
     pub importing_tests: Vec<String>,
     pub cochanged_tests: Vec<String>,
-    pub sibling_tests: Vec<String>,
 }
 
 pub(crate) fn render_scan(
@@ -295,14 +294,6 @@ pub(crate) fn render_scan(
     if !test_links.cochanged_tests.is_empty() {
         out.push_str("# co-changed tests:\n");
         for tf in &test_links.cochanged_tests {
-            if tf != file {
-                out.push_str(&format!("{}\n", file_recipe(tf)));
-            }
-        }
-    }
-    if !test_links.sibling_tests.is_empty() {
-        out.push_str("# sibling tests:\n");
-        for tf in &test_links.sibling_tests {
             if tf != file {
                 out.push_str(&format!("{}\n", file_recipe(tf)));
             }

@@ -4,13 +4,13 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use ael_ast::CoreFileView;
 use ael_ast::paths::dir_of;
 use ael_ast::{ImportMention, SymbolIndex, SymbolSpan, normalize_repo_path};
 use serde::{Deserialize, Serialize};
 
 use crate::bound::BoundWorkspace;
 use crate::error::{EngineError, EngineResult};
+use crate::fidelity::IndexFidelity;
 use crate::git::{DEFAULT_GIT_WINDOW, GitBehaviorReport, GitHistoryStatus};
 use crate::ignore::suggested_ignore_for_path;
 use crate::manifests::{BuildUnit, ManifestFacts};
@@ -28,6 +28,7 @@ pub const DEFAULT_SCAN_LIMIT: usize = 15;
 /// Valid `--section` values for `ael scan`.
 pub const SCAN_SECTIONS: &[&str] = &[
     "units", "groups", "one-way", "external", "hotspots", "cochange", "symbols", "tests",
+    "fidelity",
 ];
 
 /// Grouping granularity for `ael scan`.
@@ -214,6 +215,7 @@ pub fn normalize_scan_section(raw: &str) -> EngineResult<&'static str> {
         "cochange" | "co-change" => Ok("cochange"),
         "symbols" => Ok("symbols"),
         "tests" => Ok("tests"),
+        "fidelity" => Ok("fidelity"),
         other => Err(EngineError::InvalidInput(format!(
             "unknown --section `{other}`; expected one of: {}",
             SCAN_SECTIONS.join(", ")
@@ -338,6 +340,8 @@ pub struct RepoScan {
     pub symbols: Option<PagedSection<ScanSymbolRow>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<PagedSection<ScanTestLinkRow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fidelity: Option<IndexFidelity>,
 }
 
 fn matches_prefix(file: &str, prefix: Option<&str>) -> bool {
@@ -506,15 +510,6 @@ pub(crate) fn test_to_prod_import_links(index: &SymbolIndex) -> BTreeMap<String,
     by_test
 }
 
-/// Non-self sibling test filenames matching `file` (never returning `file` itself).
-pub(crate) fn sibling_test_files(index: &SymbolIndex, file: &str) -> Vec<String> {
-    index
-        .sibling_test_paths(file)
-        .into_iter()
-        .filter(|c| c != file && index.has_indexed(c))
-        .collect()
-}
-
 impl RepoScan {
     /// Simple convenience builder for unit tests without manifests/Git.
     #[must_use]
@@ -575,7 +570,7 @@ impl RepoScan {
         let mut has_c_files = false;
         for &file in &scope.files {
             if let Some(meta) = ael_langs::builtins().language_for_path(Path::new(file)) {
-                has_c_files |= meta.capabilities.has_transitive_includes;
+                has_c_files |= meta.capabilities.has_transitive_includes();
                 languages_set.insert(meta.display_name.to_owned());
             }
             total_lines += line_counts.get(file).copied().unwrap_or(0);
@@ -852,7 +847,7 @@ impl RepoScan {
             for (file, spans) in decls {
                 let supports_symbol_level = ael_langs::builtins()
                     .language_for_path(Path::new(file))
-                    .is_some_and(|meta| meta.capabilities.symbol_level_imports);
+                    .is_some_and(|meta| meta.capabilities.symbol_level_imports());
                 for span in spans {
                     let (count, all_precise) = importers
                         .get(&(file, span.qualified.as_str()))
@@ -970,6 +965,7 @@ impl RepoScan {
             cochanges: pages.page("cochange", cochanges),
             symbols,
             tests,
+            fidelity: None,
         })
     }
 }
@@ -1164,18 +1160,6 @@ pub fn render_scan_jsonl(
 mod tests {
     use super::*;
     use ael_testkit::TestRepo;
-
-    #[test]
-    fn sibling_discovery_uses_index_membership_even_for_empty_test_files() {
-        let mut index = ael_langs::builtins().new_index();
-        index.insert("pkg/example.ts", "");
-        index.insert_test("pkg/example.test.ts", "");
-        index.insert_test("other/example.spec.ts", "");
-        assert_eq!(
-            sibling_test_files(&index, "pkg/example.ts"),
-            ["pkg/example.test.ts"]
-        );
-    }
 
     #[test]
     fn rust_imports_count_packages_without_local_or_std_aliases() {

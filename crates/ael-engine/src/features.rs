@@ -7,7 +7,8 @@ use ael_ast::{
     validate_source_roots,
 };
 use ael_model::{
-    Diagnostic, FeatureGate, FeatureKind, FeatureSpec, Maturity, PackId, Rule, Severity,
+    Diagnostic, FeatureGate, FeatureKind, FeatureSpec, ImportPrecisionKind,
+    LanguageCapabilitySummary, Maturity, PackId, Rule, Severity, TestEntryDetectionKind,
     VariantArray, Workspace,
 };
 
@@ -161,6 +162,32 @@ pub fn workspace_features(root: &Path) -> EngineResult<Vec<FeatureSpec>> {
     ))
 }
 
+/// Static capability summary and known blind spots for one language adapter.
+#[must_use]
+pub(crate) fn language_capabilities(
+    caps: ael_ast::LanguageCapabilities,
+) -> LanguageCapabilitySummary {
+    use ael_ast::{ImportSupport, TestDetection};
+
+    LanguageCapabilitySummary {
+        import_precision: match caps.imports {
+            ImportSupport::None => ImportPrecisionKind::None,
+            ImportSupport::File => ImportPrecisionKind::File,
+            ImportSupport::Symbol => ImportPrecisionKind::Symbol,
+            ImportSupport::SymbolReexport => ImportPrecisionKind::SymbolReexport,
+            ImportSupport::TransitiveInclude => ImportPrecisionKind::TransitiveInclude,
+        },
+        reexport_forwarding: caps.imports == ImportSupport::SymbolReexport,
+        flat_namespace: caps.flat_namespace,
+        test_entry_detection: match caps.test_detection {
+            TestDetection::Attribute => TestEntryDetectionKind::Attribute,
+            TestDetection::BlockOrNaming => TestEntryDetectionKind::BlockOrNaming,
+            TestDetection::PathOrNaming => TestEntryDetectionKind::PathOrNaming,
+        },
+        known_limits: caps.known_limits.iter().map(ToString::to_string).collect(),
+    }
+}
+
 /// List all compiled features by kind and canonical identifier.
 #[must_use]
 pub fn list_features(
@@ -182,6 +209,7 @@ pub fn list_features(
             },
             default_enabled,
             enabled: enabled.contains(lang),
+            capabilities: Some(language_capabilities(meta.capabilities)),
         }
     });
     let packs = PackId::VARIANTS.iter().map(|pack| FeatureSpec {
@@ -194,6 +222,7 @@ pub fn list_features(
         maturity: Maturity::Stable,
         default_enabled: false,
         enabled: enabled_packs.contains(pack),
+        capabilities: None,
     });
     let mut features: Vec<_> = languages.chain(packs).collect();
     features.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));

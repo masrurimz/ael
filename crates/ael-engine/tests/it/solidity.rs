@@ -92,7 +92,8 @@ contract Vault is IVault {
         assert_eq!(debit.map(|r| r.internal), internal.then_some(true));
     }
     let anchors = e.scan_anchors(CORE, None, true, 0)?;
-    assert!(anchors.contains("Vault::_debit") && anchors.contains(sibling));
+    assert!(anchors.contains("Vault::_debit"));
+    assert!(!anchors.contains(sibling));
     e.pin()?;
     let base = GitRev::parse(r.commit("snapshot"))?;
     let edits = [

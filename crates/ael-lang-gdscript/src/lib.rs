@@ -9,7 +9,8 @@ use std::sync::LazyLock;
 use tree_sitter::{Query, Tree};
 
 use ael_ast::model::{
-    DeclKind, ImportRef, ImportResolution, LanguageCapabilities, LanguageMaturity, SymbolSpan,
+    DeclKind, ImportRef, ImportResolution, ImportSupport, LanguageCapabilities, LanguageLimit,
+    LanguageMaturity, SymbolSpan, TestDetection,
 };
 use ael_ast::paths::{dir_of, enclosing_dirs, normalize_rel_path};
 use ael_ast::query::{
@@ -44,8 +45,9 @@ pub static META: LanguageMeta = LanguageMeta {
         "Named bases resolve through `class_name`. Literal paths in `extends`, `preload` and `load` resolve relative to the script or via a matching `res://` project suffix.",
     ],
     capabilities: LanguageCapabilities {
-        symbol_level_imports: false,
-        has_transitive_includes: false,
+        imports: ImportSupport::File,
+        test_detection: TestDetection::PathOrNaming,
+        known_limits: &[LanguageLimit::DynamicLoads, LanguageLimit::SceneDispatch],
         flat_namespace: false,
         precedent_requires_all_names: false,
         recheck_direct_callers_on_provider_edit: true,
@@ -155,14 +157,13 @@ fn extract(
         names.reverse();
         names.push(name);
         let signature = node.header_before_trim(source, node.body(), &[':']);
+        let test_named = name.starts_with("test_") || name.starts_with("bench_");
         out.push_decl(
             DeclSpec::new(node, kind, name)
                 .qualified(names.join("::"))
                 .public(!name.starts_with('_'))
-                .test(
-                    tag == "function"
-                        && (test_file || name.starts_with("test_") || name.starts_with("bench_")),
-                )
+                .test(tag == "function" && (test_file || test_named))
+                .test_entry(tag == "function" && test_named)
                 .signature(signature),
         );
     });
@@ -197,23 +198,6 @@ impl core::Language for GdScriptLang {
         } else {
             Role::Production
         }
-    }
-
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String> {
-        let p = path.as_str();
-        let (dir, name) = p.rsplit_once('/').map_or(("", p), |(d, n)| (d, n));
-        let Some(stem) = name.strip_suffix(".gd") else {
-            return Vec::new();
-        };
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        vec![
-            format!("{prefix}test_{name}"),
-            format!("{prefix}{stem}_test.gd"),
-        ]
     }
 
     fn grammar(&self, _: &Path) -> tree_sitter::Language {

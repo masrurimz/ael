@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ael_ast::{
-    DirSource, IgnoreFilter, IndexConfig, RepoPath, SourceEntry, SourceSet, SymbolIndex,
+    DirSource, IgnoreFilter, IndexConfig, RepoFiles, RepoPath, SourceEntry, SourceSet, SymbolIndex,
 };
 use ael_model::{
     AgentDiagnostic, CheckPhases, Diagnostic, EntityKey, PhaseState, Pinfile, Rule, Severity,
@@ -43,9 +43,7 @@ use crate::git::{DiffTarget, GitBehaviorReport, GitRepo, GitRev, resolve_commit_
 use crate::history::HistoryReport;
 use crate::ignore::{collect_git_behavior_files, is_cochanged_test_candidate};
 use crate::manifests::ManifestFacts;
-use crate::scan::{
-    RepoScan, ScanOptions, render_scan_jsonl, sibling_test_files, test_to_prod_import_links,
-};
+use crate::scan::{RepoScan, ScanOptions, render_scan_jsonl, test_to_prod_import_links};
 pub use crate::session::cache::SharedEngineCache;
 use crate::session::cache::{CheckInputs, GitRevCache, LiveCache};
 use crate::spec_fs::{SpecDir, UnsupportedPinScheme};
@@ -1010,10 +1008,20 @@ impl Engine {
     /// # Errors
     /// Returns an error if `.ael/kcl.mod` exists and cannot be parsed, or `--section` is invalid.
     pub fn scan_report(&mut self, opts: &ScanOptions) -> EngineResult<RepoScan> {
-        self.with_scan_inputs(opts.git_window, |root, index, git, bound, ignores| {
-            let manifests = ManifestFacts::from_index(root, index);
-            RepoScan::build(index, &manifests, git, bound, ignores.patterns(), opts)
-        })
+        self.with_scan_inputs(
+            opts.git_window,
+            |root, index, repo_files, git, bound, ignores| {
+                let manifests = ManifestFacts::from_index(root, index);
+                let mut report =
+                    RepoScan::build(index, &manifests, git, bound, ignores.patterns(), opts)?;
+                report.fidelity = Some(crate::fidelity::IndexFidelity::compute(
+                    index,
+                    Some(repo_files),
+                    ignores,
+                ));
+                Ok(report)
+            },
+        )
     }
 
     /// Stream normalized relational rows (`--jsonl`) for ad-hoc agent slicing.
@@ -1021,7 +1029,7 @@ impl Engine {
     /// # Errors
     /// Returns an error if `.ael/kcl.mod` exists and cannot be parsed.
     pub fn scan_jsonl(&mut self, opts: &ScanOptions) -> EngineResult<String> {
-        self.with_scan_inputs(opts.git_window, |root, index, git, bound, _| {
+        self.with_scan_inputs(opts.git_window, |root, index, _, git, bound, _| {
             let manifests = ManifestFacts::from_index(root, index);
             Ok(render_scan_jsonl(index, &manifests, git, bound, opts))
         })
@@ -1041,6 +1049,7 @@ impl Engine {
         render: impl FnOnce(
             &Path,
             &SymbolIndex,
+            &RepoFiles,
             &GitBehaviorReport,
             Option<&BoundWorkspace<'_>>,
             &IgnoreFilter,
@@ -1059,10 +1068,12 @@ impl Engine {
         let all_files = self.git_behavior_files(&config.exclude);
         let git = self.cached_git_behavior(&all_files, git_window);
         let index = self.live.index().expect("live index loaded");
+        let repo_files = &self.live.snapshot().files;
         let bound = loaded.then(|| self.bound_live());
         render(
             &self.config.repo_root,
             index,
+            repo_files,
             &git,
             bound.as_ref(),
             &config.exclude,
@@ -1095,7 +1106,7 @@ impl Engine {
         }
         let norm = path.to_string();
 
-        self.with_scan_inputs(git_window, |_, index, git, bound, custom_ignore_filter| {
+        self.with_scan_inputs(git_window, |_, index, _, git, bound, ignore| {
             let target_files: Vec<String> = if is_dir {
                 let mut matched: Vec<String> = index
                     .parsed_files()
@@ -1151,26 +1162,17 @@ impl Engine {
                     .get(file)
                     .cloned()
                     .unwrap_or_default();
-                let sibling_tests = sibling_test_files(index, file);
                 let mut cochanged_tests = Vec::new();
                 if git.status.has_usable_history() {
                     for pair in &git.cochanges {
                         if &pair.file_a == file
                             && !index.contains_file(&pair.file_b)
-                            && is_cochanged_test_candidate(
-                                &pair.file_b,
-                                custom_ignore_filter,
-                                index,
-                            )
+                            && is_cochanged_test_candidate(&pair.file_b, ignore, index)
                         {
                             cochanged_tests.push(pair.file_b.clone());
                         } else if &pair.file_b == file
                             && !index.contains_file(&pair.file_a)
-                            && is_cochanged_test_candidate(
-                                &pair.file_a,
-                                custom_ignore_filter,
-                                index,
-                            )
+                            && is_cochanged_test_candidate(&pair.file_a, ignore, index)
                         {
                             cochanged_tests.push(pair.file_a.clone());
                         }
@@ -1179,7 +1181,6 @@ impl Engine {
                 let links = crate::anchor_recipe::AnchorTestLinks {
                     importing_tests,
                     cochanged_tests,
-                    sibling_tests,
                 };
                 rendered.push_str(&crate::anchor_recipe::render_scan(
                     index,

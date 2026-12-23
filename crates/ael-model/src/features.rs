@@ -84,6 +84,54 @@ impl From<FeatureGate> for String {
     }
 }
 
+/// Import resolution granularity supported by a language pack without an LSP.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::Display,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ImportPrecisionKind {
+    /// Named symbol imports plus re-export forwarding (e.g. `pub use`, barrels, `__init__.py`).
+    SymbolReexport,
+    /// Named symbol or package/class imports without re-export forwarding.
+    Symbol,
+    /// File- or namespace-level import routing.
+    File,
+    /// Transitive `#include` reachability (C).
+    TransitiveInclude,
+    /// Declarations and labels only; imports are not resolved.
+    None,
+}
+
+/// Strategy used by a language pack to distinguish runnable test entries.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::Display,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum TestEntryDetectionKind {
+    /// Explicit test attributes such as `#[test]`, `#[rstest]`, `@Test`.
+    Attribute,
+    /// Dedicated test-call blocks (`it`/`test`) or strict test naming conventions (`test_*`/`Test*`).
+    BlockOrNaming,
+    /// Heuristic path or naming detection (test entries may include helpers).
+    PathOrNaming,
+}
+
+/// Static capabilities and honest blind spots of a compiled language pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LanguageCapabilitySummary {
+    pub import_precision: ImportPrecisionKind,
+    pub reexport_forwarding: bool,
+    pub flat_namespace: bool,
+    pub test_entry_detection: TestEntryDetectionKind,
+    #[serde(default)]
+    pub known_limits: Vec<String>,
+}
+
 /// Metadata for one compiled-in feature reported by `ael features`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -100,4 +148,7 @@ pub struct FeatureSpec {
     pub default_enabled: bool,
     /// Effective state in the selected workspace.
     pub enabled: bool,
+    /// Static capability envelope for language adapters (`None` for schema packs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<LanguageCapabilitySummary>,
 }

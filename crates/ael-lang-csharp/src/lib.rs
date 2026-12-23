@@ -9,7 +9,8 @@ use std::sync::LazyLock;
 use tree_sitter::{Node, Query, Tree};
 
 use ael_ast::model::{
-    DeclKind, ImportRef, ImportResolution, LanguageCapabilities, LanguageMaturity, SymbolSpan,
+    DeclKind, ImportRef, ImportResolution, ImportSupport, LanguageCapabilities, LanguageLimit,
+    LanguageMaturity, SymbolSpan, TestDetection,
 };
 use ael_ast::query::{
     DeclSpec, NodeExt, SpanBuilder, Visibility, compile_query, declarator_signature,
@@ -47,8 +48,12 @@ pub static META: LanguageMeta = LanguageMeta {
         "Explicit `using` directives, including aliases and static imports, follow declared namespaces and types. Duplicate providers can produce multiple targets.",
     ],
     capabilities: LanguageCapabilities {
-        symbol_level_imports: false,
-        has_transitive_includes: false,
+        imports: ImportSupport::File,
+        test_detection: TestDetection::Attribute,
+        known_limits: &[
+            LanguageLimit::NamespaceImports,
+            LanguageLimit::NamespaceDispatch,
+        ],
         flat_namespace: false,
         precedent_requires_all_names: false,
         recheck_direct_callers_on_provider_edit: true,
@@ -196,6 +201,7 @@ fn extract(
                 .public(scope.visibility == Visibility::Public)
                 .restricted(scope.visibility == Visibility::Restricted)
                 .test(test)
+                .test_entry(test)
                 .signature(signature);
             if !scope.namespace.is_empty() {
                 decl = decl.module_path(scope.namespace);
@@ -370,23 +376,6 @@ impl core::Language for CSharpLang {
         } else {
             Role::Production
         }
-    }
-
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String> {
-        let p = path.as_str();
-        let (dir, name) = p.rsplit_once('/').map_or(("", p), |(d, n)| (d, n));
-        let Some(stem) = name.strip_suffix(".cs") else {
-            return Vec::new();
-        };
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        vec![
-            format!("{prefix}{stem}Test.cs"),
-            format!("{prefix}{stem}Tests.cs"),
-        ]
     }
 
     fn grammar(&self, _: &Path) -> tree_sitter::Language {

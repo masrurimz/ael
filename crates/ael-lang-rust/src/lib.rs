@@ -21,7 +21,10 @@ mod resolve;
 use ael_ast::{
     RepoPath,
     core::{self, LanguageMeta, ResolveCx},
-    model::{LanguageCapabilities, LanguageMaturity, SignatureMode},
+    model::{
+        ImportSupport, LanguageCapabilities, LanguageLimit, LanguageMaturity, SignatureMode,
+        TestDetection,
+    },
     paths::enclosing_dirs,
     resolve::{ResolutionIssue, ResolutionOutcome, Role},
 };
@@ -47,8 +50,13 @@ pub static META: LanguageMeta = LanguageMeta {
         "Imports inside `#[cfg(test)]` code do not count for `arch/forbidden-dep`.",
     ],
     capabilities: LanguageCapabilities {
-        symbol_level_imports: true,
-        has_transitive_includes: false,
+        imports: ImportSupport::SymbolReexport,
+        test_detection: TestDetection::Attribute,
+        known_limits: &[
+            LanguageLimit::TraitDispatch,
+            LanguageLimit::MacroGeneratedTests,
+            LanguageLimit::ConditionalModules,
+        ],
         flat_namespace: false,
         precedent_requires_all_names: false,
         recheck_direct_callers_on_provider_edit: false,
@@ -195,19 +203,25 @@ impl PendingAttrs {
 }
 
 fn is_test_attr_node(path: Node<'_>, source: &str) -> bool {
-    // Fast path for plain `#[test]` / `#[rstest]` / `#[wasm_bindgen_test]` identifiers.
+    // Fast path for plain `#[test]` / `#[bench]` / `#[rstest]` / `#[test_case]` / `#[wasm_bindgen_test]` identifiers.
     if path.child_count() == 0 {
-        return matches!(path.text(source), "test" | "rstest" | "wasm_bindgen_test");
+        return matches!(
+            path.text(source),
+            "test" | "bench" | "rstest" | "test_case" | "wasm_bindgen_test"
+        );
     }
     let text = use_path(path, source);
     let trimmed = text.trim_start_matches("::");
     matches!(
         trimmed,
         "test"
+            | "bench"
             | "tokio::test"
             | "async_std::test"
             | "rstest"
             | "rstest::rstest"
+            | "test_case"
+            | "test_case::test_case"
             | "actix_rt::test"
             | "actix_web::test"
             | "wasm_bindgen_test"
@@ -425,6 +439,7 @@ fn extract(
                 .public(!item_cfg_test && vis.is_plain_pub)
                 .restricted(vis.is_restricted)
                 .role(role)
+                .test_entry(is_test)
                 .signature(rust_signature(node, source)),
         );
     }
@@ -1288,19 +1303,6 @@ impl core::Language for RustLang {
         } else {
             Role::Production
         }
-    }
-    fn sibling_test_paths(&self, path: &RepoPath) -> Vec<String> {
-        let p = path.as_str();
-        let (dir, name) = p.rsplit_once('/').map_or(("", p), |(d, n)| (d, n));
-        let Some(stem) = name.strip_suffix(".rs") else {
-            return Vec::new();
-        };
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        vec![format!("{prefix}{stem}_test.rs")]
     }
     fn grammar(&self, _: &Path) -> tree_sitter::Language {
         tree_sitter_rust::LANGUAGE.into()

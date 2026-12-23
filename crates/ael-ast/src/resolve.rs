@@ -21,6 +21,8 @@ impl FileFlags {
     pub const GENERATED: Self = Self(1);
     pub const TEST: Self = Self(2);
     pub const DECLARATION: Self = Self(4);
+    pub const RECOVERED_SYNTAX_ERROR: Self = Self(8);
+    pub const PARSE_FAILED: Self = Self(16);
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
@@ -97,4 +99,14 @@ impl From<ImportResolution> for ResolutionOutcome {
 pub struct LowerIssue {
     pub file: RepoPath,
     pub message: String,
+}
+
+/// Syntax-tree recovery evidence collected only when a parsed file reported `has_error()`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ParseRecoverySummary {
+    pub first_error_line: usize,
+    pub error_nodes: usize,
+    pub missing_nodes: usize,
+    pub retained_declarations: usize,
+    pub intersects_declaration_header: bool,
 }

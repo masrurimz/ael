@@ -1,6 +1,8 @@
 {% import "pagination.md" as pages -%}
 # AEL scan ({{ report.file_count }} files, {{ report.total_lines }} LOC, grouped by `{{ report.group_by }}`{% if let Some(p) = report.path_prefix %}, path `{{ p }}`{% endif %})
-
+{% if let Some(fidelity) = report.fidelity %}{% if let Some(banner) = fidelity.warning_banner() %}
+{{ banner }}
+{% endif %}{% endif %}
 **Languages:** {% if report.languages.is_empty() %}none{% else %}{{ report.languages.join(", ") }}{% endif %} | **Public:** {{ report.public_type_count }} types, {{ report.public_fn_count }} fns | **Git:** {{ super::git_status(report.git) }}
 {% if let Some(summary) = report.ignore_summary %}
 **Ignores:** {{ summary }}
@@ -113,4 +115,54 @@ None.
 {%- endfor %}
 {{- pages::continuation(ts, spaced = true) }}
 {% endif %}
+{%- endif %}
+
+{%- if report.selected_section.as_deref() == Some("fidelity") && let Some(fidelity) = report.fidelity %}
+## Index fidelity (`{{ fidelity.scope }}`, partial: `{{ fidelity.partial }}`)
+
+- **Files:** {{ fidelity.indexed_production_files }} indexed prod | {{ fidelity.indexed_test_files }} indexed test | {{ fidelity.ignored_files }} ignored | {{ fidelity.unparsed_files }} unparsed ({{ fidelity.parse_failed_files }} failed parse, {{ fidelity.syntax_recovered_files }} syntax recovered, {{ fidelity.lowering_issue_files }} lowering issue)
+- **Import resolution:** {{ fidelity.import_resolution.resolved_symbol }} symbol, {{ fidelity.import_resolution.resolved_file }} file | {{ fidelity.import_resolution.unresolved_internal }} unresolved internal | {{ fidelity.import_resolution.ambiguous }} ambiguous | {{ fidelity.import_resolution.truncated }} truncated | {{ fidelity.import_resolution.unsupported }} unsupported
+- **Coverage note:** {{ fidelity.coverage_denominator_note }}
+{%- if !fidelity.disabled_languages.is_empty() %}
+
+### Disabled compiled languages
+{%- for d in fidelity.disabled_languages %}
+- `{{ d.feature_gate }}` ({{ d.language }}): {{ d.file_count }} file(s)
+{%- endfor %}
+{%- endif %}
+{%- if !fidelity.parse_failed_samples.is_empty() %}
+
+### Failed parses
+{%- for s in fidelity.parse_failed_samples %}
+- `{{ s.file }}` — {{ s.detail }}
+{%- endfor %}
+{%- endif %}
+{%- if !fidelity.syntax_recovered_samples.is_empty() %}
+
+### Syntax-recovered files
+{%- for s in fidelity.syntax_recovered_samples %}
+- `{{ s.file }}:{{ s.first_error_line }}` ({{ s.error_nodes }} error node(s), {{ s.retained_declarations }} declarations retained{% if s.missing_nodes > 0 %}, {{ s.missing_nodes }} missing node(s){% endif %}{% if s.intersects_declaration_header %}, intersects declaration header{% endif %})
+{%- endfor %}
+{%- endif %}
+{%- if !fidelity.lowering_issue_samples.is_empty() %}
+
+### Lowering issue samples
+{%- for s in fidelity.lowering_issue_samples %}
+- `{{ s.file }}` — {{ s.detail }}
+{%- endfor %}
+{%- endif %}
+{%- if !fidelity.issue_samples.is_empty() %}
+
+### Import resolution issue samples
+{%- for s in fidelity.issue_samples %}
+- `{{ s.file }}`{% if let Some(l) = s.line %}:{{ l }}{% endif %} — {{ s.detail }}
+{%- endfor %}
+{%- endif %}
+{%- if !fidelity.language_limits.is_empty() %}
+
+### Active language limits
+{%- for l in fidelity.language_limits %}
+- `{{ l.language }}` (`{{ l.import_precision }}`): {{ l.known_limits.join("; ") }}
+{%- endfor %}
+{%- endif %}
 {%- endif %}

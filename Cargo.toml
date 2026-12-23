@@ -114,7 +114,7 @@ tree-sitter-luau = "1.2"
 tree-sitter-python = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-solidity = "1.2"
-tree-sitter-typescript = "0.23"
+tree-sitter-typescript = { package = "tree-sitter-typescript-next", version = "0.25.5" }
 typed-path = { version = "0.13", features = ["serde"] }
 walkdir = "3"
 windows-sys = "0.61"
