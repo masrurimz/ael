@@ -515,7 +515,8 @@ ael.Term {
         );
     }
 
-    // 2. Introduce duplicate System and duplicate Term after warming the daemon.
+    // 2. Introduce and commit duplicate System and Term after warming the daemon so real edit
+    //    protections stay enabled end-to-end.
     repo.spec(
         "dup.k",
         r#"import ael
@@ -531,6 +532,7 @@ ael.Term {
 }
 "#,
     );
+    repo.commit("commit duplicate context fixture");
 
     let cold_map_dup_out = run_ael(repo.root(), &["map", "--json"], true);
     let daemon_map_dup_out = run_ael(repo.root(), &["map", "--json"], false);
@@ -545,7 +547,7 @@ ael.Term {
         "partial map CLI daemon parity"
     );
 
-    let check_args = ["check", "--allow-spec-edit", "--json"];
+    let check_args = ["check", "--json"];
     let cold_check_dup = run_ael(repo.root(), &check_args, true);
     let daemon_check_dup = run_ael(repo.root(), &check_args, false);
     assert_eq!(cold_check_dup.status.code(), Some(1));
@@ -591,11 +593,7 @@ ael.Term {
             "partial direct UDS /_cli/map parity"
         );
 
-        let rpc_check_dup = uds_post_json(
-            socket_path,
-            "/_cli/check",
-            &json!({ "strict": false, "allow_spec_edit": true }),
-        );
+        let rpc_check_dup = uds_post_json(socket_path, "/_cli/check", &json!({ "strict": false }));
         assert_eq!(
             rpc_check_dup["status"], cold_check_val["status"],
             "direct UDS /_cli/check status parity"
