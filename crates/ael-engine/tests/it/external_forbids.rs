@@ -592,6 +592,82 @@ fn python_forbidden_dep_message_names_the_dotted_module_path() {
     );
 }
 
+fn core_plugins_root_repo() -> TestRepo {
+    let repo = TestRepo::new();
+    spec(
+        &repo,
+        r#"ael.Component("root") { title="Root", statement="Package entry point." }
+ael.Component("plugins") { title="Plugins", statement="Optional extensions." }
+ael.Component("core") {
+    title="Core"
+    statement="Leaf logic."
+    forbids=[ref.component("plugins"), ref.component("root")]
+}
+impl.Bind(ref.component("root")) { code = [impl.glob("app/__init__.py")] }
+impl.Bind(ref.component("plugins")) { code = [impl.glob("app/plugins/**")] }
+impl.Bind(ref.component("core")) { code = [impl.glob("app/core/**")] }"#,
+    );
+    fixture!(repo,
+        "pyproject.toml" => "[project]\nname = \"app\"\n",
+        "app/__init__.py" => "def root_fn():\n    return 0\n",
+        "app/core/__init__.py" => "",
+        "app/plugins/__init__.py" => "def run():\n    return 1\n",
+    );
+    repo
+}
+
+#[test]
+fn python_relative_from_submodule_does_not_report_parent_init_or_bare_dots() {
+    let repo = core_plugins_root_repo();
+    fixture!(repo,
+        "app/core/static_absolute.py" => "import app.plugins\n",
+        "app/core/static_relative.py" => "from .. import plugins\n",
+        "app/core/init_symbol.py" => "from .. import root_fn\n",
+    );
+    let mut engine = open_engine(&repo);
+    let report = engine.check(&CheckOptions::default()).unwrap();
+    let mut findings: Vec<_> = report
+        .diagnostics()
+        .iter()
+        .filter(|d| d.rule == Rule::ArchForbiddenDep)
+        .map(|d| {
+            (
+                d.loc.as_ref().unwrap().file.to_string_lossy().into_owned(),
+                d.message.clone(),
+            )
+        })
+        .collect();
+    findings.sort();
+    assert_eq!(findings.len(), 3, "{findings:?}");
+    assert_eq!(findings[0].0, "app/core/init_symbol.py");
+    assert!(
+        findings[0]
+            .1
+            .contains("imports `..root_fn` (component.root)"),
+        "{findings:?}"
+    );
+    assert_eq!(findings[1].0, "app/core/static_absolute.py");
+    assert!(
+        findings[1]
+            .1
+            .contains("imports `app.plugins` (component.plugins)"),
+        "{findings:?}"
+    );
+    assert_eq!(findings[2].0, "app/core/static_relative.py");
+    assert!(
+        findings[2]
+            .1
+            .contains("imports `..plugins` (component.plugins)"),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .all(|(_, msg)| !msg.contains("imports `..`")),
+        "{findings:?}"
+    );
+}
+
 fn tools_repo() -> TestRepo {
     let repo = repo_ignoring("ignored/**");
     repo.spec("system.k", &kcl(r#"ael.Component("caller") { title="Fixture", statement="Caller.", forbids=[ref.component("external")] }
@@ -625,7 +701,7 @@ fn python_module_imports_forbid_only_the_attributes_the_importer_reads() {
     );
 }
 #[test]
-fn python_type_checking_imports_forbid_local_modules_but_not_outside_packages() {
+fn python_type_checking_imports_are_not_runtime_forbidden_deps() {
     let repo = forbidden_repo(
         Some("ignored/**"),
         &["app/**"],
@@ -638,14 +714,11 @@ fn python_type_checking_imports_forbid_local_modules_but_not_outside_packages() 
         "internal/secret.py" => "def hidden(): pass\n",
         "app/main.py" => "import typing as t\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    \
          from subprocess import Popen\n    from internal.secret import hidden\n\
-         if t.TYPE_CHECKING:\n    import subprocess\nelse:\n    import subprocess as runtime\n",
+         if t.TYPE_CHECKING:\n    import subprocess\n    from internal.secret import Task\n\
+         else:\n    import subprocess as runtime\n",
     );
     let mut engine = open_engine(&repo);
-    assert_forbidden_imports(
-        &mut engine,
-        "app/main.py",
-        &[(5, "secret", ""), (9, "external", "")],
-    );
+    assert_forbidden_imports(&mut engine, "app/main.py", &[(10, "external", "")]);
 }
 
 fn python_project() -> TestRepo {

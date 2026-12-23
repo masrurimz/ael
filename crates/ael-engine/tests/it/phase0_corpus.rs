@@ -204,7 +204,7 @@ const CALLER: (&str, &str) = (
     &[("go.mod","module example.com/app\nrequire example.com/lib v0.1.0\nreplace example.com/lib => ./secret\n"),("allowed/api.go","package allowed\n"),("secret/go.mod","module example.com/lib\n"),
       ("secret/a.go","//go:build fast\n\npackage lib\nfunc Run() {}\n"),("secret/b.go","//go:build !fast\n\npackage lib\nfunc Run() {}\n")])]
 #[case::python_project("app/src/caller/main.py","pass","from .local import helper\nfrom secret.api import run\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from secret.api import Task\n",
-    &[(1,"caller"),(2,"secret"),(5,"secret")],"app/src/caller/test_main.py","from secret.api import run\ndef test_run(): run()\n",
+    &[(1,"caller"),(2,"secret")],"app/src/caller/test_main.py","from secret.api import run\ndef test_run(): run()\n",
     &[("app/pyproject.toml","[project]\nname='app'\nversion='0.1.0'\n"),("app/src/secret/api.py","class Task: pass\ndef run(): pass\n"),("app/src/caller/local.py","def helper(): pass\n")])]
 #[case::c_headers("caller/main.c","int main(void) { return 0; }","#include \"../allowed/api.h\"\n#include <stdio.h>\n",
     &[(1,"allowed"),(1,"secret"),(2,"stdio.h")],"caller/test_main.c","#include \"../secret/core.h\"\nvoid test_run(void) { run(); }\n",

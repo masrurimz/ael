@@ -6,7 +6,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use ael_ast::model::ImportResolution;
+use ael_ast::model::{ImportResolution, TypeOnlyOrigin};
 use ael_ast::{IgnoreFilter, NamedImport, Role, SymbolIndex, SymbolSpan};
 use ael_model::{
     Diagnostic, EdgeRel, EntityKey, EntityKind, ForbiddenOrigin, GoverningDecision, Graph, Pinfile,
@@ -994,6 +994,11 @@ impl BoundWorkspace<'_> {
         let mut inline_hits = BTreeMap::new();
         let mut mixed_cache = MixedFileCache::default();
         for span in self.index().file_imports(file) {
+            // A proven typing guard is type-only: it never runs at runtime, so it
+            // cannot violate a runtime dependency firewall.
+            if self.index().import_type_only_origin(span) == TypeOnlyOrigin::ProvenTypingGuard {
+                continue;
+            }
             let inline = span.is_inline_import();
             let resolution = self.index().resolve_import(span);
             if advise && let Some(warnings) = &mut advice {

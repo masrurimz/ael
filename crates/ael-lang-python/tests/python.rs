@@ -159,11 +159,28 @@ mod suite {
             ("pkg/sibling.py", "def sib(): pass\n"),
             (
                 "pkg/mod.py",
-                "from . import sibling\nclass C:\n    @staticmethod\n    def make(): pass\n",
+                "from . import sibling\nfrom . import init_fn\nclass C:\n    @staticmethod\n    def make(): pass\n",
             ),
         ]);
-        let targets: BTreeSet<String> = rel.imports("pkg/mod.py").into_iter().flatten().collect();
-        assert!(targets.contains("pkg/sibling.py") && targets.contains("pkg/__init__.py"));
+        let by_line: Vec<(String, BTreeSet<String>)> = rel
+            .file_imports("pkg/mod.py")
+            .map(|s| {
+                (
+                    s.imported_module().into_owned(),
+                    rel.resolve_import_targets(s).into_iter().collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            by_line,
+            vec![
+                (".sibling".into(), BTreeSet::from(["pkg/sibling.py".into()])),
+                (
+                    ".init_fn".into(),
+                    BTreeSet::from(["pkg/__init__.py".into()])
+                ),
+            ]
+        );
         assert_decls(rel.file("pkg/mod.py"), &[(K::Method, "C::make", None)], &[]);
     }
 
@@ -250,7 +267,7 @@ mod suite {
             vec![],
             vec![hop("backend/__init__.py", "facade/__init__.py", 1)],
             vec![hop("backend/__init__.py", "facade/__init__.py", 1)],
-            vec![direct("backend/__init__.py"), direct("backend/noise.py")],
+            vec![direct("backend/noise.py")],
         ]
     )]
     fn python_star_imports_route_through_init_barrels(
@@ -270,16 +287,10 @@ mod suite {
         let caller = "pkg/app.py";
         let index = REGISTRY.fixture_index(&fixture);
         let local = vec![
-            vec![
-                ResolvedImportTarget {
-                    file: "pkg/__init__.py".into(),
-                    via_reexport: None,
-                },
-                ResolvedImportTarget {
-                    file: "pkg/cli.py".into(),
-                    via_reexport: None,
-                },
-            ],
+            vec![ResolvedImportTarget {
+                file: "pkg/cli.py".into(),
+                via_reexport: None,
+            }],
             vec![
                 ResolvedImportTarget {
                     file: "pkg/cli.py".into(),
@@ -542,6 +553,35 @@ mod suite {
     }
 
     #[test]
+    fn python_type_checking_imports_have_no_runtime_targets() {
+        let index = REGISTRY.test_index(&[
+            ("app/__init__.py", ""),
+            ("app/secret.py", "def hidden(): pass\n"),
+            (
+                "app/main.py",
+                "import typing\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from . import secret\nif typing.TYPE_CHECKING:\n    from .secret import hidden\n",
+            ),
+        ]);
+        let guarded: Vec<_> = index
+            .file_imports("app/main.py")
+            .filter(|span| span.start_line() >= 3)
+            .collect();
+        assert_eq!(guarded.len(), 2);
+        assert_eq!(
+            guarded
+                .iter()
+                .map(|span| index.import_type_only_origin(span))
+                .collect::<Vec<_>>(),
+            vec![ProvenTypingGuard, ProvenTypingGuard]
+        );
+        assert!(
+            guarded
+                .iter()
+                .all(|span| index.resolve_import(span).files.is_empty())
+        );
+    }
+
+    #[test]
     fn python_workspace_units_track_nested_projects_with_sources() {
         let fixture = fixture("workspace_units");
         let index = REGISTRY.fixture_index(&fixture);
@@ -596,5 +636,51 @@ mod suite {
             body_hash(&base_fn.replace("y = x + 1", "# note\n    y  =  x + 1"))
         );
         assert_ne!(original, body_hash(&base_fn.replace("x + 1", "x + 2")));
+    }
+
+    #[test]
+    fn python_relative_from_submodule_skips_parent_init_and_keeps_symbol_lookup() {
+        let index = REGISTRY.test_index(&[
+            ("app/__init__.py", "def root_fn(): pass\n"),
+            ("app/plugins/__init__.py", "def run(): pass\n"),
+            ("app/helper.py", "def help_fn(): pass\n"),
+            (
+                "app/core/mod.py",
+                "from .. import plugins\nfrom .. import helper\nfrom .. import root_fn\nfrom .. import plugins, root_fn\n",
+            ),
+        ]);
+        let got: Vec<(String, Vec<String>)> = index
+            .file_imports("app/core/mod.py")
+            .map(|s| {
+                (
+                    s.imported_module().into_owned(),
+                    index.resolve_import_targets(s),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("..plugins".into(), vec!["app/plugins/__init__.py".into()]),
+                ("..helper".into(), vec!["app/helper.py".into()]),
+                ("..root_fn".into(), vec!["app/__init__.py".into()]),
+                ("..plugins".into(), vec!["app/plugins/__init__.py".into()]),
+                ("..root_fn".into(), vec!["app/__init__.py".into()]),
+            ]
+        );
+    }
+
+    #[test]
+    fn python_symbol_in_init_shadows_same_named_submodule() {
+        let index = REGISTRY.test_index(&[
+            ("app/__init__.py", "plugins = object()\n"),
+            ("app/plugins/__init__.py", "def run(): pass\n"),
+            ("app/core/mod.py", "from .. import plugins\n"),
+        ]);
+        let targets: Vec<String> = index
+            .file_imports("app/core/mod.py")
+            .flat_map(|s| index.resolve_import_targets(s))
+            .collect();
+        assert_eq!(targets, vec!["app/__init__.py".to_string()]);
     }
 }

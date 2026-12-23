@@ -48,7 +48,7 @@ pub static META: LanguageMeta = LanguageMeta {
     label_comment_forms: &["# @ael-label <tag>"],
     notes: &[
         "Imports follow re-exports through `__init__.py`. `import pkg` reaches only the names the file reads as attributes of `pkg`, unless `pkg` is ignored or a test module, which forwards every name it binds.",
-        "An import under `if TYPE_CHECKING:` counts for `arch/forbidden-dep` when it names the repository's own modules, but not when it names an outside package.",
+        "Imports under a proven `if TYPE_CHECKING:` guard are type-only and do not count as runtime dependencies for `arch/forbidden-dep`.",
         "Absolute imports search configured `source_roots`, the importer's project, and the repository root in order. A different project can supply a package only if it is the sole provider.",
         "Nested classes qualify through their enclosing classes: `Outer::Inner::method`. `@overload` stubs and their implementation, a property and its setter and deleter, and a name defined in each branch of an `if` or `try` are one symbol.",
         "Functions named `test_*` are test symbols. So are `test_*` methods of a class named `Test*`, `*Test`, `*Tests`, `*TestCase` or `*TestSuite`, of a class derived from a `TestCase`, or of any class in a test file.",
@@ -908,6 +908,7 @@ impl PythonModule {
             (0, dotted_path(source, src))
         };
         let display = ".".repeat(level) + &path;
+        let bare_relative = level > 0 && path.is_empty();
         let target = PythonImport { level, path };
         let import = target.clone().lower();
         for child in node.named_child_iter().filter(|child| *child != source) {
@@ -942,7 +943,14 @@ impl PythonModule {
             if matches!(binding_scope(node), Some((Scope::Module, _))) {
                 self.bind(child, local, Some((target.clone(), selection)));
             }
-            out.push_import(node, name, import.clone());
+            let member_import = if bare_relative && member != "*" {
+                import
+                    .clone()
+                    .with_display_module(format!("{display}{member}"))
+            } else {
+                import.clone()
+            };
+            out.push_import(node, name, member_import);
         }
     }
 
@@ -1098,32 +1106,41 @@ struct PythonImportRequest {
 use ael_ast::model::ReexportHop;
 
 #[derive(Clone, Default)]
-struct PythonTargets(BTreeMap<ImportDestination, Option<ReexportHop>>);
+struct PythonTargets {
+    targets: BTreeMap<ImportDestination, Option<ReexportHop>>,
+    /// True when `from pkg import name` resolved to a child submodule `pkg/name`
+    /// rather than a binding defined or re-exported in `pkg/__init__.py`.
+    direct_submodule: bool,
+}
 
 impl PythonTargets {
     fn single(dest: ImportDestination, hop: Option<ReexportHop>) -> Self {
-        Self(BTreeMap::from([(dest, hop)]))
+        Self {
+            targets: BTreeMap::from([(dest, hop)]),
+            direct_submodule: false,
+        }
     }
 
     fn insert(&mut self, dest: ImportDestination, hop: Option<ReexportHop>) {
-        self.0.insert(dest, hop);
+        self.targets.insert(dest, hop);
     }
 
     fn extend(&mut self, other: Self) {
-        self.0.extend(other.0);
+        self.targets.extend(other.targets);
     }
 
     fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.targets.is_empty()
     }
 
     fn forward(mut self, file: &str, line: usize) -> Self {
-        for hop in self.0.values_mut() {
+        for hop in self.targets.values_mut() {
             *hop = Some(ReexportHop {
                 file: file.to_owned(),
                 line,
             });
         }
+        self.direct_submodule = false;
         self
     }
 }
@@ -1133,7 +1150,7 @@ impl IntoIterator for PythonTargets {
     type IntoIter = std::collections::btree_map::IntoIter<ImportDestination, Option<ReexportHop>>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
+        self.targets.into_iter()
     }
 }
 
@@ -1178,13 +1195,12 @@ impl PythonResolver<'_> {
         direct: bool,
     ) -> PythonTargets {
         if let Some(file) = self.lookup(from, import, None) {
+            let mut hits = self.resolve(&file, selection.clone(), uses);
             let retain = (direct || selection == Selection::Module)
+                && !hits.direct_submodule
                 && self.index.files.contains_production(&file);
             if retain {
                 self.read_module(&file, &selection, uses);
-            }
-            let mut hits = self.resolve(&file, selection, uses);
-            if retain {
                 hits.insert(ImportDestination::File(file), None);
             }
             hits
@@ -1331,7 +1347,9 @@ impl PythonResolver<'_> {
             && let Some(package) = file.strip_suffix("/__init__.py")
             && let ModuleLookup::Found(child) = self.index.find_in_roots(name, [package])
         {
-            return self.follow_submodule(&child, uses);
+            let mut hits = self.follow_submodule(&child, uses);
+            hits.direct_submodule = true;
+            return hits;
         }
         PythonTargets::default()
     }
@@ -1436,8 +1454,9 @@ impl PythonCxExt for ResolveCx<'_, PythonLang> {
                 resolution.add(destination, hop);
             }
         }
-        // TYPE_CHECKING suppresses external dependencies only.
+        // A proven `if TYPE_CHECKING:` guard is type-only: it contributes no runtime dependency edges.
         if importer.is_some_and(|m| m.type_only.contains(&span.start_line())) {
+            resolution.files.clear();
             resolution.external.clear();
         }
         resolution.mappings = resolver.mappings;
