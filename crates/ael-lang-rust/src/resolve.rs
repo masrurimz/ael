@@ -56,16 +56,19 @@ struct RustScope<'a> {
     crate_root: &'a str,
     target: RustTargetScope,
     cross_crate: bool,
+    test_scoped: bool,
 }
 
 impl<'a> RustScope<'a> {
     fn caller(index: &'a Context<'a>, span: &'a SymbolSpan) -> Self {
-        Self::local(
+        let mut scope = Self::local(
             index,
             span.file.as_str(),
             span.module_path.as_str(),
             index.rust_effective_target_scope(span.file.as_str()),
-        )
+        );
+        scope.test_scoped = span.is_test();
+        scope
     }
 
     fn local(
@@ -80,6 +83,7 @@ impl<'a> RustScope<'a> {
             crate_root: index.rust_root_for_file(from_file, module),
             target,
             cross_crate: false,
+            test_scoped: false,
         }
     }
 
@@ -153,7 +157,9 @@ impl<'a> RustScope<'a> {
     }
 
     fn workspace_paths(self, first: &str, rest: &str, depth: usize, out: &mut RustBases) {
-        let routes = self.index.rust_import(self.from_file, first);
+        let routes = self
+            .index
+            .rust_import(self.from_file, first, self.test_scoped);
         out.incomplete |= routes.incomplete;
         for root in routes.local {
             out.local.push(LocalBase {

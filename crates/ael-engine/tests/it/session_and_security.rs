@@ -2231,3 +2231,48 @@ impl.Bind(ref.component("core").operation("run")) {
         staged.diagnostics()
     );
 }
+
+#[test]
+fn rust_cfg_test_and_src_tests_dev_dependency_imports_are_not_production_edges() {
+    let repo = kcl_repo(
+        r#"
+ael.Component("app") {
+    title = "Fixture", statement = "Application."
+    forbids = [ael.Forbid(ref.component("test_support")) { reason = "Production must not depend on test support." }]
+}
+ael.Component("test_support") { title = "Fixture", statement = "Dev-only test support crate." }
+impl.Bind(ref.component("app")) { code = [impl.glob("crates/app/**")] }
+impl.Bind(ref.component("test_support")) { code = [impl.glob("crates/test-support/**")] }
+"#,
+    );
+    repo.write("Cargo.toml", "[workspace]\nmembers=['crates/*']\n")
+        .write(
+            "crates/app/Cargo.toml",
+            "[package]\nname='app'\nversion='0.1.0'\n[dev-dependencies]\ntest-support={path='../test-support'}\n",
+        )
+        .write(
+            "crates/test-support/Cargo.toml",
+            "[package]\nname='test-support'\nversion='0.1.0'\n",
+        )
+        .write("crates/test-support/src/lib.rs", "pub fn fixture() {}\n")
+        .write(
+            "crates/app/src/lib.rs",
+            "pub fn prod() {}\n#[cfg(test)]\nmod tests {\n    use test_support::fixture;\n    #[test]\n    fn smoke() { fixture(); }\n}\n",
+        )
+        .write(
+            "crates/app/src/inner.rs",
+            "#![cfg(test)]\nuse test_support::fixture;\n",
+        )
+        .write(
+            "crates/app/src/tests/helper.rs",
+            "use test_support::fixture;\n",
+        );
+
+    let report = check(&repo, &CheckOptions::default());
+    assert_no_rule(report.diagnostics(), Rule::SpecSchema, "clean schema");
+    assert_eq!(
+        error_count_of(&report, Rule::ArchForbiddenDep),
+        0,
+        "{report:?}"
+    );
+}

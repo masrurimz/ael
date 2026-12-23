@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use ael_ast::{Registry, RegistryBuilder, SymbolIndex, resolve::ResolutionIssue};
+use ael_ast::{
+    Registry, RegistryBuilder, SymbolIndex,
+    resolve::{ResolutionIssue, Role},
+};
 use rstest::rstest;
 
 static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
@@ -33,6 +36,8 @@ fn targets(index: &SymbolIndex, file: &str) -> Vec<Vec<String>> {
 
 const APP: &str = "crates/app/src/lib.rs";
 const BUILD: &str = "crates/app/build.rs";
+const TEST: &str = "crates/app/tests/check.rs";
+const BENCH: &str = "crates/app/benches/perf.rs";
 const SECRET: &str = "crates/secret/src/lib.rs";
 const OTHER: &str = "crates/other/src/lib.rs";
 const TOKEN: &str = "pub struct Token;";
@@ -49,19 +54,151 @@ fn app(toml: &str) -> SymbolIndex {
 #[case(BUILD, "my_serde", "serde")]
 #[case(BUILD, "wire", "build-wire")]
 #[case(APP, "wire", "runtime-wire")]
-#[case(APP, "escape", "escape")]
+#[case(TEST, "escape", "escape")]
 #[case(APP, "http_util", "http_util")]
-#[case(APP, "remote", "remote-lib")]
+#[case(TEST, "remote", "remote-lib")]
 #[case(APP, "local", "local")]
 fn dependencies(#[case] file: &str, #[case] alias: &str, #[case] package: &str) {
     let mut i = REGISTRY.fixture_index(&fixture("dependencies"));
     i.insert(file, &format!("use {alias}::Token;"));
-    let r = i.resolve_import(i.file_imports(file).next().unwrap());
+    let span = if file.starts_with("crates/app/tests/") || file.starts_with("crates/app/benches/") {
+        i.file_verification_imports(file).first().unwrap()
+    } else {
+        i.file_imports(file).next().unwrap()
+    };
+    let r = i.resolve_import(span);
     assert!(r.files.is_empty());
     assert_eq!(r.external.len(), 1);
     assert_eq!(r.external[0].import.specifier(), package);
     i.replace_file(BUILD, "use local::Token;");
     assert_eq!(targets(&i, BUILD), [vec![SECRET]]);
+}
+
+#[test]
+fn proc_macro_token_trees_and_undeclared_crates_do_not_resolve() {
+    let mut i = index_with![
+        "Cargo.toml" => "[workspace]\nmembers=['crates/*']",
+        "crates/macros/Cargo.toml" => "[package]\nname='macros'",
+        "crates/macros/src/lib.rs" => "pub fn render() { let _ = quote! { ::hir_ty::next_solver::DbInterner }; }\npub fn opaque() { let _ = codegen! { if ok { use hir_ty::DbInterner; } }; }\nuse hir_ty::DbInterner;\n",
+        "crates/hir-ty/Cargo.toml" => "[package]\nname='hir-ty'",
+        "crates/hir-ty/src/lib.rs" => "pub struct DbInterner;",
+    ];
+    let imports: Vec<_> = i.file_imports("crates/macros/src/lib.rs").collect();
+    assert_eq!(imports.len(), 1, "{imports:?}");
+    assert_eq!(imports[0].start_line(), 3);
+    assert_eq!(
+        targets(&i, "crates/macros/src/lib.rs"),
+        [Vec::<String>::new()]
+    );
+    i.replace_file(
+        "crates/macros/Cargo.toml",
+        "[package]\nname='macros'\n[dependencies]\nhir-ty={path='../hir-ty'}",
+    );
+    assert_eq!(
+        targets(&i, "crates/macros/src/lib.rs"),
+        [vec!["crates/hir-ty/src/lib.rs".to_owned()]]
+    );
+}
+
+#[test]
+fn undeclared_workspace_crate_does_not_capture_local_paths() {
+    let expr = "crates/parser/src/grammar/expr.rs";
+    let mut i = index_with![
+        "Cargo.toml" => "[workspace]\nmembers=['crates/*']",
+        "crates/parser/Cargo.toml" => "[package]\nname='parser'",
+        "crates/parser/src/lib.rs" => "pub mod grammar;",
+        "crates/parser/src/grammar/mod.rs" => "pub mod paths; pub mod expr;",
+        "crates/parser/src/grammar/paths.rs" => "pub struct P;",
+        expr => "use crate::grammar::paths::P;\npub fn f(_: paths::P) {}\n",
+        "crates/paths/Cargo.toml" => "[package]\nname='paths'",
+        "crates/paths/src/lib.rs" => "pub struct P;",
+    ];
+    assert_eq!(
+        targets(&i, expr),
+        [
+            vec!["crates/parser/src/grammar/paths.rs".to_owned()],
+            vec![]
+        ]
+    );
+    i.replace_file(
+        "crates/parser/Cargo.toml",
+        "[package]\nname='parser'\n[dependencies]\npaths={path='../paths'}",
+    );
+    assert_eq!(
+        targets(&i, expr),
+        [
+            vec!["crates/parser/src/grammar/paths.rs".to_owned()],
+            vec!["crates/paths/src/lib.rs".to_owned()]
+        ]
+    );
+}
+
+#[test]
+fn dev_dependencies_are_scoped_to_test_and_bench_units() {
+    let i = index_with![
+        "Cargo.toml" => "[workspace]\nmembers=['crates/*']",
+        "crates/app/Cargo.toml" => "[package]\nname='app'\n[dev-dependencies]\nsecret={path='../secret'}",
+        APP => "use secret::Token;\npub fn prod() {}\n",
+        TEST => "use secret::Token;\n#[test] fn smoke() {}\n",
+        BENCH => "use secret::Token;\nfn perf() {}\n",
+        SECRET => TOKEN,
+        "crates/secret/Cargo.toml" => "[package]\nname='secret'",
+    ];
+    assert_eq!(targets(&i, APP), [Vec::<String>::new()]);
+    for file in [TEST, BENCH] {
+        let got: Vec<_> = i
+            .file_verification_imports(file)
+            .iter()
+            .map(|s| i.resolve_import_targets(s))
+            .collect();
+        assert_eq!(got, [vec![SECRET.to_owned()]], "{file}");
+    }
+}
+
+#[test]
+fn cfg_test_subtrees_and_src_tests_are_test_scoped() {
+    let inline = "crates/app/src/inner.rs";
+    let tests_mod = "crates/app/src/tests.rs";
+    let tests_helper = "crates/app/src/tests/helper.rs";
+    let i = index_with![
+        "Cargo.toml" => "[workspace]\nmembers=['crates/*']",
+        "crates/app/Cargo.toml" => "[package]\nname='app'\n[dev-dependencies]\nsecret={path='../secret'}",
+        APP => "pub fn prod() {}\n#[cfg(test)]\nmod tests {\n    use secret::Token;\n}\n",
+        inline => "#![cfg(test)]\nuse secret::Token;\n",
+        tests_mod => "use secret::Token;\n",
+        tests_helper => "use secret::Token;\n",
+        SECRET => TOKEN,
+        "crates/secret/Cargo.toml" => "[package]\nname='secret'",
+    ];
+    assert!(targets(&i, APP).is_empty());
+    let app_imports: Vec<_> = i.file(APP).iter().filter(|s| s.is_import()).collect();
+    assert_eq!(app_imports.len(), 1);
+    assert_eq!(app_imports[0].role(), Role::Test);
+    assert_eq!(
+        i.resolve_import_targets(app_imports[0]),
+        [SECRET.to_owned()]
+    );
+
+    assert_eq!(i.classify_path(inline), Role::Production);
+    assert!(targets(&i, inline).is_empty());
+    let inner_imports: Vec<_> = i.file(inline).iter().filter(|s| s.is_import()).collect();
+    assert_eq!(inner_imports.len(), 1);
+    assert_eq!(inner_imports[0].role(), Role::Test);
+    assert_eq!(
+        i.resolve_import_targets(inner_imports[0]),
+        [SECRET.to_owned()]
+    );
+
+    for file in [tests_mod, tests_helper] {
+        assert_eq!(i.classify_path(file), Role::Test, "{file}");
+        assert!(!i.contains_file(file), "{file}");
+        let got: Vec<_> = i
+            .file_verification_imports(file)
+            .iter()
+            .map(|s| i.resolve_import_targets(s))
+            .collect();
+        assert_eq!(got, [vec![SECRET.to_owned()]], "{file}");
+    }
 }
 
 #[test]
@@ -80,7 +217,8 @@ fn alias_scope() {
 
 #[test]
 fn custom_library() {
-    let mut i = app("[lib]\nname='shared'\npath='lib.rs'");
+    let mut i =
+        app("[lib]\nname='shared'\npath='lib.rs'\n[dependencies]\nsecret={path='../secret'}");
     let root = "crates/app/lib.rs";
     let inner = "crates/app/inner.rs";
     i.insert(root, "pub mod inner; pub struct Root;");
@@ -158,19 +296,28 @@ fn library_identifier() {
 
 #[test]
 fn inheritance() {
-    let mut i = app("[dev_dependencies]
+    let mut i = app("[dependencies]
+normal={workspace=true,package='secret'}
+[dev-dependencies]
 alias={workspace=true,package='secret'}
-[target.'cfg(unix)'.build_dependencies]
+[target.'cfg(unix)'.build-dependencies]
 alias={workspace=true,package='secret'}");
     let root = "Cargo.toml";
     i.insert(
         root,
         "[workspace.dependencies]\nsecret={path='crates/secret'}",
     );
-    for file in [APP, BUILD] {
-        i.insert(file, "use alias::Token;");
-        assert_eq!(targets(&i, file), [vec![SECRET]]);
-    }
+    i.insert(APP, "use normal::Token; use alias::Token;");
+    assert_eq!(targets(&i, APP), [vec![SECRET], vec![]]);
+    i.insert(TEST, "use alias::Token;");
+    let test_targets: Vec<_> = i
+        .file_verification_imports(TEST)
+        .iter()
+        .map(|s| i.resolve_import_targets(s))
+        .collect();
+    assert_eq!(test_targets, [vec![SECRET]]);
+    i.insert(BUILD, "use alias::Token;");
+    assert_eq!(targets(&i, BUILD), [vec![SECRET]]);
     let invalid = "[package]\nname='app'\n[dependencies]\nwire={workspace=true,package=42}";
     i.replace_file(root, invalid);
     assert!(

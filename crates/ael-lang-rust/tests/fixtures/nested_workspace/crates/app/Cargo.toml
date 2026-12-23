@@ -1,4 +1,4 @@
 [package]
 name='app'
-[target.'cfg(unix)'.dev-dependencies]
+[target.'cfg(unix)'.dependencies]
 client={package='api',workspace=true}
