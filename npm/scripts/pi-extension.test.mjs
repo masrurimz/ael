@@ -115,7 +115,7 @@ async function withEnv(overrides, fn) {
 }
 
 /** One loaded extension: its handlers, recorded exec calls, and notices. */
-function load({ install = { bin }, session, cwd = repo, timeoutCapMs = Infinity } = {}) {
+function load({ install = { bin }, session, cwd = repo, timeoutCapMs = Infinity, hasUI = true } = {}) {
   const handlers = new Map();
   const notices = [];
   const calls = [];
@@ -123,8 +123,8 @@ function load({ install = { bin }, session, cwd = repo, timeoutCapMs = Infinity 
   createAelExtension(install)({ on: handler, exec: exec(calls, timeoutCapMs) });
   const ctx = {
     cwd,
-    hasUI: true,
-    ui: { notify: (message, level) => notices.push({ message, level }) },
+    hasUI,
+    ...(hasUI ? { ui: { notify: (message, level) => notices.push({ message, level }) } } : {}),
     sessionManager: { getSessionId: () => session },
   };
   const fire = (name, event) => handlers.get(name)?.({ type: name, ...event }, ctx);
@@ -155,9 +155,69 @@ const result = (toolName, toolCallId, extra = {}) =>
 // As in pi: the run ends on an assistant message, so only an added entry makes it continuable.
 const settle = { entries: [], continue: false, outcome: 'completed', context: { canContinue: false } };
 
+test('default noMap keeps the system map out of clean sessions and seeds once', async () => {
+  write(repo, CALLER, CLEAN);
+  const pi = await session('default-clean');
+  assert.equal((await start(pi)).ael_system_map, undefined);
+  assert.equal(pi.calls.length, 1, 'session-start runs once to seed state');
+  assert.ok(!pi.calls[0].args.includes('--include-map'));
+  assert.equal((await start(pi)).ael_system_map, undefined);
+  assert.equal(pi.calls.length, 1, 'follow-up runs reuse the seeded session');
+  assert.deepEqual(pi.notices, []);
+});
+
+test('default session-start seeds pre-existing worktree errors so the first tool_result does not blame them', async () => {
+  write(repo, CALLER, FORBIDDEN);
+  const pi = await session('seed-preexisting');
+  assert.equal((await start(pi)).ael_system_map, undefined);
+  assert.equal(pi.notices.length, 1);
+  assert.match(pi.notices[0].message, /1 pre-existing error/);
+  assert.equal(
+    await pi.fire('tool_result', result('write', 'w1')),
+    undefined,
+    "the pre-existing error is not reported as the agent's new error",
+  );
+  write(repo, CALLER, CLEAN);
+  assert.match(
+    finalText(await pi.fire('tool_result', result('edit', 'e1'))),
+    /resolved arch\/forbidden-dep/,
+  );
+  write(repo, CALLER, CLEAN);
+});
+
+test('headless session-start surfaces baseline warnings in the system prompt', async () => {
+  write(repo, CALLER, FORBIDDEN);
+  const pi = load({ session: 'seed-headless', hasUI: false });
+  await pi.fire('session_start', { reason: 'startup' });
+  const sections = await start(pi);
+  assert.match(sections.ael_system_map, /1 pre-existing error/);
+  assert.equal(
+    await pi.fire('tool_result', result('write', 'w1')),
+    undefined,
+    "the pre-existing error is not reported as the agent's new error",
+  );
+  write(repo, CALLER, CLEAN);
+});
+
+test('default noMap still catches new violations and blocks stop once', async () => {
+  write(repo, CALLER, CLEAN);
+  const pi = await session('default-check');
+  await start(pi);
+  assert.deepEqual(pi.notices, []);
+  write(repo, CALLER, FORBIDDEN);
+  const text = finalText(await pi.fire('tool_result', result('write', 'w1')));
+  assert.match(text, /^ael check: 1 new error\./);
+  assert.match(text, /arch\/forbidden-dep/);
+  const blocked = await pi.fire('agent_before_settle', settle);
+  assert.equal(blocked.continue, true);
+  assert.match(blocked.entries.at(-1).content, /^ael check: 1 error remains\./);
+  assert.equal(await pi.fire('agent_before_settle', settle), undefined);
+  write(repo, CALLER, CLEAN);
+});
+
 test('the system map is fetched once per session and stays stable across follow-up runs', async () => {
   write(repo, CALLER, CLEAN);
-  const pi = await session('map');
+  const pi = await session('map', { install: { bin, noMap: false } });
   const first = (await start(pi)).ael_system_map;
   assert.match(first, /# System map/);
   assert.equal(pi.calls.length, 1);
@@ -202,7 +262,7 @@ ael.Term {
   chmodSync(flaky, 0o755);
   writeFileSync(healthy, '');
 
-  const pi = await session('compact', { cwd: ctxRepo, install: { bin: flaky } });
+  const pi = await session('compact', { cwd: ctxRepo, install: { bin: flaky, noMap: false } });
   const before = (await start(pi)).ael_system_map;
   assert.match(before, /^# System map: Gorilla Mux\n\n## Context\n/);
   assert.match(before, /Reverse routing/);
@@ -294,9 +354,10 @@ test('a codemode script gets one check in its own result, not in its nested call
 });
 
 test('open errors continue the run once, then only notify until the next run', async () => {
-  write(repo, CALLER, FORBIDDEN);
+  write(repo, CALLER, CLEAN);
   const pi = await session('stop');
   await start(pi);
+  write(repo, CALLER, FORBIDDEN);
   const blocked = await pi.fire('agent_before_settle', settle);
   assert.equal(blocked.continue, true);
   assert.equal(blocked.entries.at(-1).type, 'custom_message');
@@ -312,7 +373,7 @@ test('open errors continue the run once, then only notify until the next run', a
 });
 
 test('a hook that cannot run fails open with one warning, keeps a cached map, and warns again after recovery', async () => {
-  const missing = load({ install: { bin: join(scratch, 'missing-ael') }, session: 'broken' });
+  const missing = load({ install: { bin: join(scratch, 'missing-ael'), noMap: false }, session: 'broken' });
   await missing.fire('session_start', { reason: 'startup' });
   assert.equal((await start(missing)).ael_system_map, undefined);
   assert.equal(await missing.fire('tool_result', result('write', 'w1')), undefined);
@@ -325,7 +386,7 @@ test('a hook that cannot run fails open with one warning, keeps a cached map, an
   const flaky = join(scratch, 'flaky-ael');
   writeFileSync(flaky, `#!/bin/sh\n[ -e '${healthy}' ] && exec '${bin}' "$@"\necho broken >&2; exit 3\n`);
   chmodSync(flaky, 0o755);
-  const recovering = await session('flaky', { install: { bin: flaky } });
+  const recovering = await session('flaky', { install: { bin: flaky, noMap: false } });
   assert.equal((await start(recovering)).ael_system_map, undefined);
   assert.equal(recovering.notices.length, 1, 'one warning while the hook stays broken');
   writeFileSync(healthy, '');
@@ -349,9 +410,10 @@ test('a hook that does not finish in time fails open', async () => {
 });
 
 test('AEL_PI_DISABLE and AEL_PI_NO_MAP opt subagents out cleanly', async () => {
-  write(repo, CALLER, FORBIDDEN);
+  write(repo, CALLER, CLEAN);
 
   await withEnv({ AEL_PI_DISABLE: '1' }, async () => {
+    write(repo, CALLER, FORBIDDEN);
     const disabled = await session('disabled-env');
     assert.equal((await start(disabled)).ael_system_map, undefined);
     assert.equal(await disabled.fire('tool_result', result('write', 'w1')), undefined);
@@ -360,15 +422,20 @@ test('AEL_PI_DISABLE and AEL_PI_NO_MAP opt subagents out cleanly', async () => {
     assert.deepEqual(disabled.notices, []);
   });
 
+  write(repo, CALLER, CLEAN);
   await withEnv({ AEL_PI_DISABLE: '0', AEL_PI_NO_MAP: 'false' }, async () => {
     const active = await session('falsy-env');
     assert.match((await start(active)).ael_system_map, /# System map/);
+    assert.ok(active.calls[0].args.includes('--include-map'));
   });
 
+  write(repo, CALLER, CLEAN);
   await withEnv({ AEL_PI_NO_MAP: '1' }, async () => {
     const noMap = await session('no-map-env');
     assert.equal((await start(noMap)).ael_system_map, undefined);
-    assert.equal(noMap.calls.length, 0, 'no-map skips session-start subprocess');
+    assert.equal(noMap.calls.length, 1, 'no-map still seeds session state once');
+    assert.ok(!noMap.calls[0].args.includes('--include-map'));
+    write(repo, CALLER, FORBIDDEN);
     assert.match(finalText(await noMap.fire('tool_result', result('write', 'w1'))), /arch\/forbidden-dep/);
     assert.equal((await noMap.fire('agent_before_settle', settle)).continue, true);
     assert.equal(await noMap.fire('agent_before_settle', settle), undefined);
@@ -376,13 +443,17 @@ test('AEL_PI_DISABLE and AEL_PI_NO_MAP opt subagents out cleanly', async () => {
     assert.equal((await noMap.fire('agent_before_settle', settle)).continue, true, 'before_agent_start still resets stopHookActive');
   });
 
+  write(repo, CALLER, CLEAN);
   const optDisabled = await session('disabled-opt', { install: { bin, disable: true } });
   assert.equal((await start(optDisabled)).ael_system_map, undefined);
   assert.equal(optDisabled.calls.length, 0);
 
+  write(repo, CALLER, CLEAN);
   const optNoMap = await session('no-map-opt', { install: { bin, noMap: true } });
   assert.equal((await start(optNoMap)).ael_system_map, undefined);
-  assert.equal(optNoMap.calls.length, 0);
+  assert.equal(optNoMap.calls.length, 1);
+  assert.ok(!optNoMap.calls[0].args.includes('--include-map'));
+  write(repo, CALLER, FORBIDDEN);
   assert.match(finalText(await optNoMap.fire('tool_result', result('write', 'w1'))), /arch\/forbidden-dep/);
 
   write(repo, CALLER, CLEAN);
@@ -390,8 +461,8 @@ test('AEL_PI_DISABLE and AEL_PI_NO_MAP opt subagents out cleanly', async () => {
 
 test('a second instance in the same session stays silent until the first one shuts down', async () => {
   write(repo, CALLER, FORBIDDEN);
-  const first = await session('twice');
-  const second = await session('twice');
+  const first = await session('twice', { install: { bin, noMap: false } });
+  const second = await session('twice', { install: { bin, noMap: false } });
   assert.match(finalText(await first.fire('tool_result', result('write', 'w1'))), /arch\/forbidden-dep/);
   assert.equal(await second.fire('tool_result', result('write', 'w2')), undefined);
   assert.equal((await start(second)).ael_system_map, undefined);
@@ -407,7 +478,7 @@ test('starting a new session on the same instance releases ownership of the prev
   let activeSession = 'session-a';
   const handlers = new Map();
   const calls = [];
-  createAelExtension({ bin })({
+  createAelExtension({ bin, noMap: false })({
     on: (name, cb) => handlers.set(name, cb),
     exec: exec(calls),
   });
@@ -422,7 +493,7 @@ test('starting a new session on the same instance releases ownership of the prev
   await handlers.get('session_start')?.({ type: 'session_start', reason: 'new' }, ctx);
 
   // Another instance can now own session-a since the first instance moved on without session_shutdown.
-  const successor = await session('session-a');
+  const successor = await session('session-a', { install: { bin, noMap: false } });
   assert.match((await start(successor)).ael_system_map, /# System map/);
   await handlers.get('session_shutdown')?.({ type: 'session_shutdown', reason: 'quit' }, ctx);
 });

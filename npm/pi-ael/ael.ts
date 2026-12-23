@@ -7,7 +7,7 @@
  *
  * | pi event              | `ael hook pi` | Effect                                              |
  * | --------------------- | ------------- | --------------------------------------------------- |
- * | `before_agent_start`  | session-start | the system map, cached per session                  |
+ * | `before_agent_start`  | session-start | seeds open errors; injects the system map only when `noMap` is false |
  * | `session_compact`     | session-start | marks the cached system map for refresh on next run |
  * | `tool_result`         | post-tool-use | new or resolved errors, added to the tool result    |
  * | `agent_before_settle` | stop          | open errors continue the run once, then only notify |
@@ -32,7 +32,7 @@ export type AelExtensionOptions = {
   readonly mutatingTools?: Iterable<string>;
   /** Disable all AEL hooks (defaults to `$AEL_PI_DISABLE`). */
   readonly disable?: boolean;
-  /** Skip `<ael_system_map>` prompt injection while keeping edit and stop checks (defaults to `$AEL_PI_NO_MAP`). */
+  /** Skip `<ael_system_map>` prompt injection while keeping edit and stop checks (defaults to `true`; set `noMap: false` or `AEL_PI_NO_MAP=0` to inject the map). */
   readonly noMap?: boolean;
 };
 
@@ -129,7 +129,9 @@ export function createAelExtension(options: AelExtensionOptions = {}) {
     if (options.disable ?? envFlag("AEL_PI_DISABLE")) return;
 
     const bin = options.bin ?? process.env.AEL_BIN ?? "ael";
-    const noMap = options.noMap ?? envFlag("AEL_PI_NO_MAP");
+    const noMap =
+      options.noMap ??
+      (process.env.AEL_PI_NO_MAP === undefined ? true : envFlag("AEL_PI_NO_MAP"));
     const mutatingTools = new Set<string>([
       ...DEFAULT_MUTATING_TOOLS,
       ...envList("AEL_PI_MUTATING_TOOLS"),
@@ -232,13 +234,22 @@ export function createAelExtension(options: AelExtensionOptions = {}) {
     pi.on("before_agent_start", async (event, ctx) => {
       if (!owns) return;
       stopHookActive = false;
-      if (noMap) return;
       if (cachedMap === undefined || refreshPending) {
-        const outcome = await hook("session-start", ctx);
+        const outcome = await hook("session-start", ctx, noMap ? [] : ["--include-map"]);
         if (outcome.ok) {
           refreshPending = false;
           const { response } = outcome;
-          if (response?.decision === "context") {
+          if (noMap) {
+            cachedMap = null;
+            if (response !== undefined) {
+              if (ctx.hasUI) {
+                warn(ctx, response.message);
+              } else {
+                // Headless runs have no UI, so surface the baseline notice to the agent.
+                event.systemPromptOptions.sections[MAP_SECTION] = response.message;
+              }
+            }
+          } else if (response?.decision === "context") {
             cachedMap = response.message;
           } else {
             cachedMap = null;

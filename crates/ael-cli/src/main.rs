@@ -229,6 +229,9 @@ enum HookClient {
         /// A blocked stop continued the run, so this stop does not block again.
         #[arg(long)]
         stop_hook_active: bool,
+        /// Include the full system map in the session-start response.
+        #[arg(long)]
+        include_map: bool,
         /// Base revision for checks [default: HEAD].
         #[arg(long, env = "AEL_BASE", value_name = "REV")]
         base: Option<GitRev>,
@@ -1154,12 +1157,14 @@ fn dispatch(
                     event,
                     session_id,
                     stop_hook_active,
+                    include_map,
                     base,
                 },
         } => {
             let request = HookRequest::Pi {
                 session_id,
                 stop_hook_active,
+                include_map,
             };
             agent_hook_exit(run_agent_hook(root, request, event, base, use_daemon, out))
         }
@@ -1658,6 +1663,7 @@ enum HookRequest {
     Pi {
         session_id: String,
         stop_hook_active: bool,
+        include_map: bool,
     },
 }
 
@@ -1728,34 +1734,75 @@ fn run_agent_hook(
     let root = resolved_root.as_path();
     let allow_spec_edit = env_flag("AEL_ALLOW_SPEC_EDIT");
     if matches!(event, HookEvent::SessionStart) {
-        match system_map(root, None, use_daemon) {
-            Ok(map) => {
-                return hook::write_output(
-                    out,
-                    Some(request.encode(event, hook::Response::Context(render::map(&map)))),
-                )
-                .map(|()| ExitCode::SUCCESS);
-            }
-            Err(err) => {
-                if !allow_spec_edit {
-                    let rev = base.unwrap_or_else(GitRev::head);
-                    if let Ok(diags) = GitRepo::new(root).check_readonly_spec(&rev)
-                        && !diags.is_empty()
-                    {
+        let check_request = CheckOptions {
+            strict: false,
+            base: base.clone(),
+            allow_spec_edit,
+            incremental: true,
+            review: false,
+        };
+        let state_path = hook::session_state_path(root, request.session_id())?;
+        let response = hook::with_session_state(&state_path, |state| {
+            match call_or_local(root, use_daemon, &check_request) {
+                Ok(report) => {
+                    if report.is_readonly_spec_violation() && !allow_spec_edit {
+                        let rev = base.unwrap_or_else(GitRev::head);
                         let notice = format!(
                             "AEL: `spec/readonly` — `.ael/` differs from `{rev}` ({} file(s)). Ask the user to review intentional changes.",
-                            diags.len()
+                            report.diagnostics().len()
                         );
-                        return hook::write_output(
-                            out,
-                            Some(request.encode(event, hook::Response::Context(notice))),
-                        )
-                        .map(|()| ExitCode::SUCCESS);
+                        return Ok(Some(request.encode(event, hook::Response::Context(notice))));
                     }
+                    let check = hook::HookCheck::new(report);
+                    let seeded = hook::seed_session_start(&check, state);
+                    let wants_map = matches!(
+                        &request,
+                        HookRequest::Pi {
+                            include_map: true,
+                            ..
+                        }
+                    ) || env_flag("AEL_HOOK_MAP");
+                    if wants_map {
+                        let map = system_map(root, None, use_daemon)?;
+                        return Ok(Some(
+                            request.encode(event, hook::Response::Context(render::map(&map))),
+                        ));
+                    }
+                    if let Some(response) = seeded {
+                        return Ok(Some(request.encode(event, response)));
+                    }
+                    if matches!(&request, HookRequest::Claude(_)) {
+                        return Ok(Some(request.encode(
+                            event,
+                            hook::Response::Context(
+                                "AEL protects this repository. Use `ael map` or `ael contract <file>` when exploring; edits are checked automatically."
+                                    .into(),
+                            ),
+                        )));
+                    }
+                    Ok(None)
                 }
-                return Err(err);
+                Err(err) => {
+                    if !allow_spec_edit {
+                        let rev = base.unwrap_or_else(GitRev::head);
+                        if let Ok(diags) = GitRepo::new(root).check_readonly_spec(&rev)
+                            && !diags.is_empty()
+                        {
+                            let notice = format!(
+                                "AEL: `spec/readonly` — `.ael/` differs from `{rev}` ({} file(s)). Ask the user to review intentional changes.",
+                                diags.len()
+                            );
+                            return Ok(Some(
+                                request.encode(event, hook::Response::Context(notice)),
+                            ));
+                        }
+                    }
+                    Err(err)
+                }
             }
-        }
+        })?;
+        hook::write_output(out, response)?;
+        return Ok(ExitCode::SUCCESS);
     }
     let check_request = CheckOptions {
         strict: false,

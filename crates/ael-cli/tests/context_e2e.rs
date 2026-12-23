@@ -29,13 +29,23 @@ fn run_ael(root: &Path, args: &[&str], no_daemon: bool) -> Output {
     cmd.output().expect("spawn ael")
 }
 
-fn run_ael_with_stdin(root: &Path, args: &[&str], stdin_data: &str) -> Output {
-    let mut child = Command::new(ael_bin())
+fn run_ael_with_stdin(
+    root: &Path,
+    args: &[&str],
+    stdin_data: &str,
+    envs: &[(&str, &str)],
+) -> Output {
+    let mut command = Command::new(ael_bin());
+    command
         .current_dir(root)
         .args(args)
         .env("AEL_NO_DAEMON", "1")
         .env_remove("AEL_BASE")
-        .env_remove("AEL_ALLOW_SPEC_EDIT")
+        .env_remove("AEL_ALLOW_SPEC_EDIT");
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -304,6 +314,7 @@ ael.Term {
             repo.root(),
             &["hook", "claude-code", "session-start"],
             &payload,
+            &[("AEL_HOOK_MAP", "1")],
         );
         assert_eq!(
             out.status.code(),
@@ -326,7 +337,14 @@ ael.Term {
     // Pi session-start hook emits the same Context-leading map as a single JSON line.
     let pi_out = run_ael(
         repo.root(),
-        &["hook", "pi", "session-start", "--session-id", "pi-ctx-1"],
+        &[
+            "hook",
+            "pi",
+            "session-start",
+            "--session-id",
+            "pi-ctx-1",
+            "--include-map",
+        ],
         true,
     );
     assert_eq!(pi_out.status.code(), Some(0), "{}", stderr(&pi_out));

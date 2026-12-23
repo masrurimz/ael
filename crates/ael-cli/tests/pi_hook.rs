@@ -123,12 +123,50 @@ impl Hook {
 }
 
 #[test]
-fn session_start_offers_the_system_map_as_context() {
+fn clean_session_start_prints_nothing() {
     let hook = Hook::fixture();
-    let response = hook.hook("session-start", &[]).expect("a map context");
+    assert!(hook.hook("session-start", &[]).is_none());
+}
+
+#[test]
+fn session_start_include_map_offers_the_system_map_as_context() {
+    let hook = Hook::fixture();
+    let response = hook
+        .hook("session-start", &["--include-map"])
+        .expect("a map context");
     assert_eq!(response.decision, Decision::Context);
     // The map lists the components the fixture spec declares.
+    assert!(
+        response.message.contains("# System map:"),
+        "{}",
+        response.message
+    );
     assert!(response.message.contains("caller"), "{}", response.message);
+}
+
+#[test]
+fn session_start_seeds_pre_existing_errors() {
+    let hook = Hook::fixture();
+    hook.write(CALLER, FORBIDDEN);
+    let response = hook.hook("session-start", &[]).expect("a baseline notice");
+    assert_eq!(response.decision, Decision::Context);
+    assert!(
+        response.message.contains("1 pre-existing error"),
+        "{}",
+        response.message
+    );
+    assert!(
+        hook.hook("post-tool-use", &[]).is_none(),
+        "the seeded error is not blamed on the first edit"
+    );
+    hook.write(CALLER, CLEAN);
+    let resolved = hook.hook("post-tool-use", &[]).expect("resolution notice");
+    assert_eq!(resolved.decision, Decision::Context);
+    assert!(
+        resolved.message.contains("resolved arch/forbidden-dep"),
+        "{}",
+        resolved.message
+    );
 }
 
 #[test]

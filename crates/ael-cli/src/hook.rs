@@ -235,6 +235,28 @@ impl HookCheck {
     }
 }
 
+/// Seed the session's open errors from the repository baseline at session start.
+pub fn seed_session_start(check: &HookCheck, state: &mut HookSessionState) -> Option<Response> {
+    let report = &check.delta;
+    if report.verification_blocked() {
+        return Some(Response::Context(crate::render::check(report)));
+    }
+    let mut current = BTreeMap::new();
+    for diagnostic in errors(report) {
+        *current.entry(FindingId::of(diagnostic)).or_insert(0) += 1;
+    }
+    state.open_errors = current;
+    state.last_stop_blocked = false;
+    if state.open_errors.is_empty() {
+        return None;
+    }
+    let count: usize = state.open_errors.values().sum();
+    let noun = if count == 1 { "error" } else { "errors" };
+    Some(Response::Context(format!(
+        "AEL protects this repository ({count} pre-existing {noun}; run `ael check` to inspect). Use `ael map` or `ael contract <file>` when exploring."
+    )))
+}
+
 pub fn handle_post_tool_use(check: &HookCheck, state: &mut HookSessionState) -> Option<Value> {
     post_tool_use(check, state).map(|response| response.into_claude("PostToolUse"))
 }
@@ -464,6 +486,59 @@ mod tests {
             "signature of `Writer::write` on operation.write is not in `.ael/ael.pins`. Run `ael pin`.",
             line,
         )
+    }
+
+    #[test]
+    fn session_start_seeds_pre_existing_errors_so_the_first_edit_does_not_blame_them() {
+        let mut state = HookSessionState::default();
+        let pre_existing = evaluated(vec![error()]);
+        let response = seed_session_start(&pre_existing, &mut state).expect("a baseline notice");
+        assert_eq!(
+            response,
+            Response::Context(
+                "AEL protects this repository (1 pre-existing error; run `ael check` to inspect). Use `ael map` or `ael contract <file>` when exploring."
+                    .into()
+            )
+        );
+        assert_eq!(state.open_errors.len(), 1);
+        assert_eq!(state.open_errors.values().sum::<usize>(), 1);
+        assert_eq!(post_tool_use(&pre_existing, &mut state), None);
+    }
+
+    #[test]
+    fn post_tool_use_after_seeding_blocks_only_on_new_errors() {
+        let mut state = HookSessionState::default();
+        let pre_existing = evaluated(vec![error()]);
+        assert!(seed_session_start(&pre_existing, &mut state).is_some());
+        let mut new_error = error();
+        new_error.message = "A second, distinct error.".into();
+        new_error.loc.as_mut().unwrap().line = 30;
+        let response = post_tool_use(&evaluated(vec![error(), new_error]), &mut state)
+            .expect("a new error blocks");
+        match response {
+            Response::Block(reason) => {
+                assert!(reason.starts_with("ael check: 1 new error."), "{reason}");
+                assert!(reason.contains("A second, distinct error."), "{reason}");
+                assert!(!reason.contains("The write signature changed."), "{reason}");
+            }
+            other => panic!("expected a block, got {other:?}"),
+        }
+        assert_eq!(state.open_errors.len(), 2);
+    }
+
+    #[test]
+    fn fixing_a_seeded_pre_existing_error_reports_it_resolved() {
+        let mut state = HookSessionState::default();
+        let pre_existing = evaluated(vec![error()]);
+        assert!(seed_session_start(&pre_existing, &mut state).is_some());
+        let response = post_tool_use(&evaluated(vec![]), &mut state).expect("resolution notice");
+        assert_eq!(
+            response,
+            Response::Context(
+                "ael check: resolved drift/signature-changed. No open findings.".into()
+            )
+        );
+        assert!(state.open_errors.is_empty());
     }
 
     #[test]
