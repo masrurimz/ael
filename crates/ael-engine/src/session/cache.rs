@@ -519,6 +519,7 @@ pub(super) struct CheckCacheKey {
     pub(super) strict: bool,
     pub(super) allow_spec_edit: bool,
     pub(super) incremental: bool,
+    pub(super) review: bool,
 }
 
 /// Live working-tree caches for the compiled `.ael/` [`Workspace`] and [`SymbolIndex`].

@@ -559,6 +559,47 @@ export const KnownFindings = z.strictObject({
 });
 export type KnownFindings = z.infer<typeof KnownFindings>;
 
+export const ReviewedOperation = z.strictObject({
+  entity: z.string(),
+  gaps: z.array(z.string()),
+  title: z.string(),
+});
+export type ReviewedOperation = z.infer<typeof ReviewedOperation>;
+
+export const ReviewedGap = z.strictObject({ entity: z.string(), reason: z.string() });
+export type ReviewedGap = z.infer<typeof ReviewedGap>;
+
+export const VerifierFanout = z.strictObject({
+  claim_count: z
+    .number()
+    .min(0)
+    .max(18446744073709552000)
+    .refine(Number.isInteger, 'Expected an integer'),
+  claims: z.array(z.string()),
+  file: z.string(),
+  whole_file: z.boolean(),
+});
+export type VerifierFanout = z.infer<typeof VerifierFanout>;
+
+export const CheckReview = z.strictObject({
+  affected_operations: z.array(ReviewedOperation),
+  changed_files: z
+    .number()
+    .min(0)
+    .max(18446744073709552000)
+    .refine(Number.isInteger, 'Expected an integer'),
+  changed_paths: z.array(z.string()),
+  impact_note: z.string().nullable().optional(),
+  relevant_gaps: z.array(ReviewedGap),
+  touched_obligations: z
+    .number()
+    .min(0)
+    .max(18446744073709552000)
+    .refine(Number.isInteger, 'Expected an integer'),
+  verifier_fanout: z.array(VerifierFanout),
+});
+export type CheckReview = z.infer<typeof CheckReview>;
+
 export const CoverageSummary = z.strictObject({
   modeled_public_symbols: z
     .number()
@@ -600,12 +641,14 @@ export type WaivedDiagnostic = z.infer<typeof WaivedDiagnostic>;
 export const CheckReport = z.discriminatedUnion('status', [
   z.strictObject({
     known: z.union([KnownFindings, z.null()]).optional(),
+    review: z.union([CheckReview, z.null()]).optional(),
     strict: z.boolean(),
     diagnostics: z.array(AgentDiagnostic),
     status: z.literal('readonly_spec_blocked'),
   }),
   z.strictObject({
     known: z.union([KnownFindings, z.null()]).optional(),
+    review: z.union([CheckReview, z.null()]).optional(),
     strict: z.boolean(),
     active_changes: z.array(Change),
     coverage: CoverageSummary,

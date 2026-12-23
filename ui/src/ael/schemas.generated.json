@@ -964,6 +964,60 @@
         "required": ["spec_compile", "static_graph", "code_boundaries", "drift_and_pins"],
         "type": "object"
       },
+      "CheckReview": {
+        "additionalProperties": false,
+        "description": "Compact review attached to a [`CheckReport`] when `--review` is requested.",
+        "properties": {
+          "affected_operations": {
+            "items": {
+              "$ref": "#/$defs/ReviewedOperation"
+            },
+            "type": "array"
+          },
+          "changed_files": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "changed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "impact_note": {
+            "type": ["string", "null"]
+          },
+          "relevant_gaps": {
+            "items": {
+              "$ref": "#/$defs/ReviewedGap"
+            },
+            "type": "array"
+          },
+          "touched_obligations": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "verifier_fanout": {
+            "items": {
+              "$ref": "#/$defs/VerifierFanout"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "changed_files",
+          "changed_paths",
+          "affected_operations",
+          "touched_obligations",
+          "relevant_gaps",
+          "verifier_fanout"
+        ],
+        "type": "object"
+      },
       "CoverageSummary": {
         "additionalProperties": false,
         "description": "Coverage of public declarations in the indexed production source.",
@@ -1116,6 +1170,40 @@
         "enum": ["ran", "inapplicable", "blocked"],
         "type": "string"
       },
+      "ReviewedGap": {
+        "additionalProperties": false,
+        "description": "One declared `impl.Gap` relevant to the touched operations or obligations.",
+        "properties": {
+          "entity": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["entity", "reason"],
+        "type": "object"
+      },
+      "ReviewedOperation": {
+        "additionalProperties": false,
+        "description": "One operation directly affected by the changed worktree files.",
+        "properties": {
+          "entity": {
+            "type": "string"
+          },
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": ["entity", "title", "gaps"],
+        "type": "object"
+      },
       "Rule": {
         "description": "Typed identifier for every AEL diagnostic rule.",
         "enum": [
@@ -1199,6 +1287,32 @@
           }
         },
         "required": ["change_id", "rule", "scope", "reason"],
+        "type": "object"
+      },
+      "VerifierFanout": {
+        "additionalProperties": false,
+        "description": "Protected verifier fan-out for one modified verifier file.",
+        "properties": {
+          "claim_count": {
+            "format": "uint",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "claims": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "file": {
+            "type": "string"
+          },
+          "whole_file": {
+            "type": "boolean"
+          }
+        },
+        "required": ["file", "whole_file", "claim_count", "claims"],
         "type": "object"
       },
       "WaivedDiagnostic": {
@@ -1353,6 +1467,17 @@
           }
         ],
         "description": "Counts of the diagnostics the base already had, omitted by `--incremental`."
+      },
+      "review": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CheckReview"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Compact post-edit review, present only when `--review` was requested."
       },
       "strict": {
         "type": "boolean"

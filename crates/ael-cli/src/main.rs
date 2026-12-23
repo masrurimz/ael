@@ -388,6 +388,9 @@ enum Commands {
         /// Base revision. `.ael/` is read-only when the base contains it [default: HEAD].
         #[arg(long, env = "AEL_BASE", value_name = "REV")]
         base: Option<GitRev>,
+        /// Emit a compact post-edit verification and change review (non-interactive).
+        #[arg(long)]
+        review: bool,
     },
     /// Compare two snapshots: structural breaks, drift, and review-required deltas.
     ///
@@ -968,6 +971,7 @@ fn dispatch(
             incremental,
             strict,
             base,
+            review,
         } => {
             let format = CheckOutputFormat::from_flags(json, ndjson, sarif, pretty);
             let mut request = CheckOptions {
@@ -975,10 +979,12 @@ fn dispatch(
                 base,
                 allow_spec_edit,
                 incremental,
+                review,
             };
             let mut report = call_or_local(root, use_daemon, &request)?;
             if matches!(format, CheckOutputFormat::Text)
                 && report.is_readonly_spec_violation()
+                && !review
                 && io::stdin().is_terminal()
                 && io::stderr().is_terminal()
                 && accept_spec_change(&report)?
@@ -1006,7 +1012,15 @@ fn dispatch(
                     write_json(out, &report, true)?;
                 }
                 CheckOutputFormat::Text => {
-                    write!(out, "{}", render::check(&report))?;
+                    if review && let Some(review_data) = &report.review {
+                        write!(
+                            out,
+                            "{}",
+                            ael_engine::render_check_review_markdown(&report, review_data)
+                        )?;
+                    } else {
+                        write!(out, "{}", render::check(&report))?;
+                    }
                 }
             }
             Ok(exit)
@@ -1748,6 +1762,7 @@ fn run_agent_hook(
         base,
         allow_spec_edit,
         incremental: true,
+        review: false,
     };
     let state_path = hook::session_state_path(root, request.session_id())?;
     let (response, blocked) = hook::with_session_state(&state_path, |state| {

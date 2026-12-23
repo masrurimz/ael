@@ -69,6 +69,9 @@ pub struct CheckOptions {
     /// Report and evaluate only diagnostics absent from the base.
     #[serde(default)]
     pub incremental: bool,
+    /// Emit a compact post-edit verification and change review.
+    #[serde(default)]
+    pub review: bool,
 }
 
 /// Workspace evaluation with phase state independent of incremental filtering.
@@ -143,6 +146,9 @@ pub struct CheckReport {
     /// Counts of the diagnostics the base already had, omitted by `--incremental`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known: Option<KnownFindings>,
+    /// Compact post-edit review, present only when `--review` was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<crate::review::CheckReview>,
 }
 
 /// Diagnostics left out of a [`CheckReport`] because the base already had them.

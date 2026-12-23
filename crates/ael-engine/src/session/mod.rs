@@ -284,7 +284,11 @@ impl Engine {
                     if prv_diags.is_empty() {
                         return Err(err);
                     }
-                    return Ok(readonly_blocked_report(opts.strict, &prv_diags));
+                    let mut report = readonly_blocked_report(opts.strict, &prv_diags);
+                    if opts.review {
+                        report.review = Some(crate::review::readonly_check_review());
+                    }
+                    return Ok(report);
                 }
             };
         let cache_key = if prv_diags.is_empty() && !meta.has_active_changes {
@@ -297,6 +301,7 @@ impl Engine {
                 strict: opts.strict,
                 allow_spec_edit: opts.allow_spec_edit,
                 incremental: opts.incremental,
+                review: opts.review,
             })
         } else {
             None
@@ -320,6 +325,21 @@ impl Engine {
         if opts.incremental {
             let baseline = self.check_baseline(opts, pinned_base.as_ref(), &report)?;
             report.retain_new_diagnostics(&baseline);
+        }
+        if opts.review {
+            let review = if report.is_readonly_spec_violation() {
+                crate::review::readonly_check_review()
+            } else {
+                let bound = (self.live.workspace().is_some() && self.live.index().is_some())
+                    .then(|| self.bound_live());
+                crate::review::build_check_review(
+                    &report,
+                    &self.config.repo_root,
+                    pinned_base.as_ref(),
+                    bound.as_ref(),
+                )
+            };
+            report.review = Some(review);
         }
         if let Some(key) = cache_key {
             self.live.store_check(key, report.clone());
@@ -650,6 +670,7 @@ impl Engine {
                 total_verifiers,
             })),
             known: None,
+            review: None,
         })
     }
 
@@ -1836,6 +1857,7 @@ fn readonly_blocked_report(strict: bool, diags: &[Diagnostic]) -> CheckReport {
             diagnostics: Diagnostic::enrich_standalone(diags),
         },
         known: None,
+        review: None,
     }
 }
 

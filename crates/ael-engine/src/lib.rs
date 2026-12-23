@@ -60,6 +60,7 @@ pub(crate) mod map;
 pub(crate) mod reference;
 pub(crate) mod refs;
 pub mod render;
+pub mod review;
 pub(crate) mod scan;
 pub mod schema;
 pub(crate) mod session;
@@ -112,6 +113,10 @@ pub use crate::reference::{
 pub use crate::refs::{
     RefFirstHop, RefPrecision, RefRouteKind, RefSiteRow, RefTargetInfo, RefTargetKind,
     RefsDirection, RefsHonesty, RefsScanOptions, RefsScanReport, render_refs_markdown,
+};
+pub use crate::review::{
+    CheckReview, ReviewedGap, ReviewedOperation, VerifierFanout, build_check_review,
+    readonly_check_review, render_check_review_markdown,
 };
 pub use crate::scan::{
     RepoScan, ScanFileRow, ScanGroupBy, ScanOptions, ScanSummary, render_scan_jsonl, scan_summary,

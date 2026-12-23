@@ -431,6 +431,7 @@ mod tests {
                 total_verifiers: 0,
             })),
             known: None,
+            review: None,
         }
     }
 
